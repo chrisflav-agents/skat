@@ -1,0 +1,134 @@
+import Skat.Agent
+
+/-!
+# Game engine
+
+Runs one deal: auction, skat, declaration, card play and scoring. The engine
+validates every answer, so a buggy agent cannot corrupt the game.
+-/
+
+namespace Skat
+
+structure DealRecord where
+  deal : Deal
+  declarer : Option Seat := none
+  bid : Nat := 0
+  contract : Option Contract := none
+  /-- The skat after the declarer put two cards away. -/
+  skat : CardSet := ∅
+  tricks : Array Trick := #[]
+  result : Option GameResult := none
+deriving Inhabited
+
+namespace DealRecord
+
+/-- Seeger-Fabian points per seat; a passed deal scores nothing. -/
+def tournamentPoints (r : DealRecord) : Array Int :=
+  match r.result with
+  | some res => res.tournamentPoints
+  | none => #[0, 0, 0]
+
+end DealRecord
+
+/-- Logging target for the engine; `none` keeps it silent. -/
+abbrev Log := Option (String → IO Unit)
+
+private def say (log : Log) (msg : String) : IO Unit :=
+  match log with
+  | some f => f msg
+  | none => pure ()
+
+/--
+One bidding duel. `bidder` names values, `listener` holds or passes. Returns
+the winner and the value reached.
+-/
+private partial def duel (agents : Vector Agent 3) (hands : Vector CardSet 3) (log : Log)
+    (bidder listener : Seat) (value : Nat) (history : Vector Nat 3) :
+    IO (Seat × Nat × Vector Nat 3) := do
+  let some next := nextBid value | return (listener, value, history)
+  let view (s : Seat) : AuctionView := { seat := s, hand := hands[s], history }
+  if ← agents[bidder].bid (view bidder) next then
+    say log s!"{bidder.name} bids {next}"
+    let history := history.set bidder next
+    let view (s : Seat) : AuctionView := { seat := s, hand := hands[s], history }
+    if ← agents[listener].hold (view listener) next then
+      say log s!"{listener.name} holds {next}"
+      duel agents hands log bidder listener next (history.set listener next)
+    else
+      say log s!"{listener.name} passes"
+      return (bidder, next, history)
+  else
+    say log s!"{bidder.name} passes"
+    return (listener, value, history)
+
+/-- Run the auction. Returns the declarer and the bid, or `none` if all pass. -/
+def auction (agents : Vector Agent 3) (hands : Vector CardSet 3) (log : Log) :
+    IO (Option (Seat × Nat) × Vector Nat 3) := do
+  let (w, v, history) ← duel agents hands log 1 0 0 #v[0, 0, 0]
+  let (w, v, history) ← duel agents hands log 2 w v history
+  if v > 0 then return (some (w, v), history)
+  -- nobody bid: forehand may still play at 18
+  if ← agents[0].bid { seat := 0, hand := hands[0], history } 18 then
+    say log s!"{Seat.name 0} bids 18"
+    return (some (0, 18), history.set 0 18)
+  say log "all players pass"
+  return (none, history)
+
+/-- Two cards to put away when an agent's answer is invalid: the lowest non-trump cards. -/
+private def fallbackDiscard (twelve : CardSet) : CardSet :=
+  let plain := twelve.diff CardSet.jacks
+  let pool := if plain.size ≥ 2 then plain else twelve
+  let a := pool.min
+  CardSet.single a |>.insert (pool.erase a).min
+
+/-- Play one deal with the three agents in seats forehand, middlehand, rearhand. -/
+def playDeal (agents : Vector Agent 3) (deal : Deal) (log : Log := none) : IO DealRecord := do
+  for k in [0:3] do
+    let s := seatOf k
+    agents[s].newDeal s deal.hands[s]
+  let (won, history) ← auction agents deal.hands log
+  let some (declarer, bid) := won | return { deal }
+  let view : AuctionView := { seat := declarer, hand := deal.hands[declarer], history }
+  let agent := agents[declarer]
+  let handGame ← agent.playHand view bid
+  -- skat
+  let mut hands := deal.hands
+  let mut skat := deal.skat
+  if !handGame then
+    let twelve := hands[declarer] ∪ deal.skat
+    say log s!"{declarer.name} picks up the skat: {deal.skat}"
+    let d ← agent.discard { view with hand := twelve } twelve bid
+    let d := if d.size == 2 && d.subset twelve then d else fallbackDiscard twelve
+    hands := hands.set declarer (twelve.diff d)
+    skat := d
+  let contract ← agent.declare { view with hand := hands[declarer] } bid handGame
+  let contract := Contract.normalize { contract with hand := handGame }
+  say log s!"{declarer.name} plays {contract} (bid {bid})"
+  -- card play
+  let mut state := PlayState.init contract declarer hands skat
+  while !state.isOver do
+    let seat := state.toMove
+    let pv : PlayView :=
+      { seat, hand := state.hands[seat], declarer, contract, bid
+        tricks := state.tricks, trick := state.trick
+        skat := if seat == declarer && !handGame then some skat else none
+        openHand := if contract.ouvert then some state.hands[declarer] else none
+        auction := history }
+    let legal := state.legalMoves
+    let c ← agents[seat].play pv
+    let c ← if legal.contains c then pure c else do
+      IO.eprintln s!"{agents[seat].name} played illegal card {c}; using {legal.min}"
+      pure legal.min
+    say log s!"{seat.name} plays {c}"
+    let before := state.tricks.size
+    state := state.play c
+    if state.tricks.size > before then
+      say log s!"  {state.trick.leader.name} takes the trick"
+  let result := scoreGame contract declarer bid (deal.hands[declarer] ∪ deal.skat) state.outcome
+  say log result.describe
+  for k in [0:3] do
+    agents[seatOf k].finish result
+  return { deal, declarer := some declarer, bid, contract := some contract, skat
+           tricks := state.tricks, result := some result }
+
+end Skat

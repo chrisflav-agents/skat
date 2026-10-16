@@ -1,0 +1,17 @@
+name = "skat"
+version = "0.1.0"
+defaultTargets = ["skat"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "Skat"
+
+[[lean_exe]]
+name = "skat"
+root = "Main"
+
+[[lean_exe]]
+name = "skat-test"
+root = "Test"
