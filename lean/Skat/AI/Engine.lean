@@ -42,7 +42,7 @@ def engineAgent (name : String) (cfg : EngineConfig) (seed : Nat) : IO Agent := 
   return {
     name
     newDeal := fun seat hand => st.set { seat, hand }
-    bid := fun _ value => willBid value
+    bid := fun _ value => do return if ← willBid value then some value else none
     hold := fun _ value => willBid value
     playHand := fun _ bid => do
       match bestOption (← options) bid with

@@ -13,6 +13,7 @@ structure Options where
   parallel : Nat := 4
   agentA : String := "engine"
   agentB : String := "simple"
+  out : Option String := none
   verbose : Bool := false
 deriving Inhabited
 
@@ -31,9 +32,15 @@ options:
   --worlds N     PIMC worlds per card decision (default 32)
   --samples N    sampled deals per bidding evaluation (default 24)
   --parallel N   arena deals played concurrently (default 4)
-  --a NAME       arena agent A: engine, engine-noinf, simple, random (default engine)
-  --b NAME       arena agent B (default simple)
-  --verbose      print the engine's evaluations"
+  --a SPEC       arena agent A (default engine), see below
+  --b SPEC       arena agent B (default simple)
+  --out FILE     append the arena result as a tab separated line to FILE
+  --verbose      print the engine's evaluations
+
+agent specs: simple, random, or engine with optional settings, e.g.
+  engine:worlds=16,samples=12,threshold=-20,inference=0
+  (worlds, oversample, inference, samples, kinds, discards, threshold;
+  --worlds and --samples set the defaults)"
 
 def parseOptions : List String → Options → Except String Options
   | [], o => .ok o
@@ -51,6 +58,7 @@ def parseOptions : List String → Options → Except String Options
       | "--parallel" => do pure { o with parallel := max 1 (← num) }
       | "--a" => pure { o with agentA := value }
       | "--b" => pure { o with agentB := value }
+      | "--out" => pure { o with out := some value }
       | _ => .error s!"unknown option {flag}"
     parseOptions rest o
   | [flag], _ => .error s!"unknown or incomplete option {flag}"
@@ -60,15 +68,15 @@ def engineConfig (o : Options) (inference : Bool := true) (tasks : Nat := 16) : 
     bid := { samples := o.samples, tasks }
     verbose := o.verbose }
 
-def factory (o : Options) (name : String) : Except String AgentFactory :=
+def factory (o : Options) (spec : String) : Except String AgentFactory :=
   -- arena deals already run in parallel, so each agent uses fewer tasks
   let tasks := max 1 (16 / o.parallel)
-  match name with
-  | "engine" => .ok fun seed => engineAgent "engine" (engineConfig o true tasks) seed
-  | "engine-noinf" => .ok fun seed => engineAgent "engine-noinf" (engineConfig o false tasks) seed
-  | "simple" => .ok fun seed => simpleAgent "simple" .firstLegal seed
-  | "random" => .ok fun seed => simpleAgent "random" .random seed
-  | _ => .error s!"unknown agent {name}"
+  let spec := match spec.splitOn ":" with
+    | "engine" :: rest =>
+      ":".intercalate ("engine" :: [s!"worlds={o.worlds},samples={o.samples}," ++
+        ":".intercalate rest])
+    | _ => spec
+  agentOfSpec spec tasks o.verbose
 
 def logLine (msg : String) : IO Unit := IO.println msg
 
@@ -113,6 +121,11 @@ def arena (o : Options) : IO Unit := do
     let diff := s!"{ArenaReport.mean r.diffs} ± {ArenaReport.stdError r.diffs}"
     IO.println s!"[{done}/{o.deals} deals, {secs}s] {o.agentA} - {o.agentB}: {diff}"
   IO.println (report.summary o.agentA o.agentB)
+  if let some path := o.out then
+    let h ← IO.FS.Handle.mk path .append
+    h.putStrLn ("\t".intercalate [o.agentA, o.agentB, toString report.diffs.size, toString o.seed,
+      toString o.worlds, toString o.samples, toString (ArenaReport.mean report.diffs),
+      toString (ArenaReport.stdError report.diffs)])
 
 def main (args : List String) : IO UInt32 := do
   match args with

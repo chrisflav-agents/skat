@@ -28,6 +28,17 @@ private partial def askYesNo (msg : String) : IO Bool := do
   | "n" | "no" | "nein" => return false
   | _ => askYesNo msg
 
+/-- Bid at least `value`: yes, a higher value (a jump bid), or no to pass. -/
+private partial def askBid (msg : String) (value : Nat) : IO (Option Nat) := do
+  let input := (← prompt s!"{msg} [y/n or a higher bid] ").toLower
+  match input with
+  | "y" | "yes" | "j" | "ja" => return some value
+  | "n" | "no" | "nein" | "p" | "pass" => return none
+  | _ =>
+    match input.toNat? with
+    | some v => if v ≥ value && bidValues.contains v then return some v else askBid msg value
+    | none => askBid msg value
+
 private def parseCards (s : String) : Option (Array Card) :=
   ((s.splitOn " ").filter (· ≠ "")).toArray.mapM Card.parse?
 
@@ -64,7 +75,7 @@ def humanAgent (name : String) : Agent where
   newDeal := fun seat hand => do
     IO.println s!"\nNew deal. You are {seat.name}."
     IO.println s!"Your cards: {showCards (.suit .clubs) hand}"
-  bid := fun v value => askYesNo s!"Your cards: {showCards (.suit .clubs) v.hand}\nBid {value}?"
+  bid := fun v value => askBid s!"Your cards: {showCards (.suit .clubs) v.hand}\nBid {value}?" value
   hold := fun _ value => askYesNo s!"Hold {value}?"
   playHand := fun _ bid => askYesNo s!"You won the auction at {bid}. Play hand (without the skat)?"
   discard := fun _ twelve _ => do

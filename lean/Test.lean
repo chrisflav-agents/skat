@@ -103,6 +103,34 @@ def testScoring : TestM Unit := do
     ((scoreGame { kind := .null } 2 23 ∅
       { declarerPoints := 2, declarerTricks := 1, defenderTricks := 0 }).tournamentPoints
       == #[40, 40, -96])
+  -- worked examples of the ISkO
+  let all10 := { declarerPoints := 120, declarerTricks := 10, defenderTricks := 0 : PlayOutcome }
+  let r := scoreGame (Contract.normalize { kind := .suit .clubs, hand := true, ouvert := true }) 0
+    18 (cards! "CJ SJ CA") all10
+  check "5.2.6 clubs ouvert with 2" (r.won && r.value == 108) s!"{repr r}"
+  let r := scoreGame (Contract.normalize { kind := .grand, hand := true, ouvert := true }) 0 18
+    (cards! "CJ SJ HJ DJ") all10
+  check "5.2.6 grand ouvert with 4" (r.won && r.value == 264) s!"{repr r}"
+  let won70 := { declarerPoints := 70, declarerTricks := 6, defenderTricks := 4 : PlayOutcome }
+  let r := scoreGame { kind := .suit .hearts } 0 50 (cards! "CJ HA") won70
+  check "5.4.1 hearts with 1 overbid" (r.overbid && r.score == -100) s!"{repr r}"
+  let r := scoreGame { kind := .suit .clubs } 0 59 (cards! "SJ CA") won70
+  check "5.4.1 clubs without 1 overbid" (r.overbid && r.score == -120) s!"{repr r}"
+  let r := scoreGame { kind := .suit .hearts, hand := true } 0 36 (cards! "CJ HA") won70
+  check "5.4.2 hearts hand overbid" (r.overbid && r.score == -80) s!"{repr r}"
+  let c := Contract.normalize { kind := .suit .spades, hand := true, schneiderAnnounced := true }
+  let r := scoreGame c 0 18 (cards! "CJ SA") won70
+  check "schneider announced, not reached" (!r.won && r.value == 55 && r.score == -110)
+    s!"{repr r}"
+  let r := scoreGame c 0 18 (cards! "CJ SA") all10
+  check "schneider announced, schwarz reached" (r.won && r.value == 66) s!"{repr r}"
+  let c := Contract.normalize { kind := .grand, hand := true, schwarzAnnounced := true }
+  let oneTrick := { declarerPoints := 110, declarerTricks := 9, defenderTricks := 1 : PlayOutcome }
+  check "schwarz announced lost on one trick" (!(scoreGame c 0 18 (cards! "CJ") oneTrick).won)
+  check "schwarz implies schneider announced" c.schneiderAnnounced
+  let r := invalidNullResult { kind := .null } 0 30 (cards! "CA D7")
+  check "3.4.4 null below the bid" (!r.won && r.score == -120 && r.contract.kind == .suit .clubs)
+    s!"{repr r}"
   check "bid values" (bidValues.take 6 == #[18, 20, 22, 23, 24, 27] && bidValues.back? == some 264)
 
 def testSolver : TestM Unit := do
@@ -163,7 +191,8 @@ def testEngine : TestM Unit := do
 /-- Scripted bidder: says and holds values up to a limit. -/
 def limitAgent (limit : Nat) : Agent :=
   { name := s!"limit {limit}"
-    bid := fun _ v => pure (v ≤ limit), hold := fun _ v => pure (v ≤ limit)
+    bid := fun _ v => pure (if v ≤ limit then some v else none)
+    hold := fun _ v => pure (v ≤ limit)
     playHand := fun _ _ => pure true, discard := fun _ _ _ => pure ∅
     declare := fun _ _ _ => pure { kind := .grand }
     play := fun v => pure v.legalMoves.min }
@@ -178,6 +207,13 @@ def testAuction : TestM Unit := do
   check "forehand plays at 18" (w == some (0, 18)) s!"{w}"
   let (w, _) ← auction #v[limitAgent 0, limitAgent 0, limitAgent 0] hands none
   check "all pass" (w == none)
+  -- jump bids: middlehand opens with 30, forehand only holds up to 27
+  let jumper : Agent := { limitAgent 40 with bid := fun _ v => pure (some (max v 30)) }
+  let (w, h) ← auction #v[limitAgent 27, jumper, limitAgent 0] hands none
+  check "jump bid" (w == some (1, 30) && h[1] == 30) s!"{w}"
+  let odd : Agent := { limitAgent 40 with bid := fun _ v => pure (some (max v 31)) }
+  let (w, _) ← auction #v[limitAgent 0, odd, limitAgent 0] hands none
+  check "invalid bid rounded up" (w == some (1, 33)) s!"{w}"
 
 /-- A view for a seat after playing `k` random cards of a random suit game. -/
 def randomView (g : Rng) (k : Nat) : PlayView × World × Rng := Id.run do
@@ -236,6 +272,30 @@ def testSampler : TestM Unit := do
     (counts[0]! + counts[1]! == 3000 && counts[0]! > 1350 && counts[1]! > 1350)
     s!"{counts}"
 
+/-- A record of the ISS archive (game 9 of 2007): Clubs Hand with 2, lost with 56 points. -/
+def issRecord : String :=
+  "(;GM[Skat]PC[Internet Skat Server]CO[]SE[53]ID[9]DT[2007-10-29/04:58:00/UTC]P0[jeff]" ++
+  "P1[Montana]P2[vaun]R0[0.0]R1[0.0]R2[0.0]MV[w S7.ST.CA.DT.CQ.S8.C8.D9.HT.SQ.HQ.DK.H9.DJ.HK." ++
+  "HJ.C9.DQ.HA.H8.SA.CJ.CK.DA.H7.C7.S9.CT.SK.D7.SJ.D8 1 18 0 p 2 20 1 p 2 CH 0 SQ 1 H9 2 SA " ++
+  "2 SK 0 ST 1 HK 0 D9 1 DQ 2 DA 2 D7 0 DT 1 DK 0 HT 1 H8 2 H7 0 S8 1 HQ 2 S9 2 C7 0 CA 1 DJ " ++
+  "1 C9 2 CT 0 C8 2 CK 0 CQ 1 HJ 1 HA 2 CJ 0 S7 ]R[d:2 loss v:-96 m:2 bidok p:56 t:5 s:0 z:0 " ++
+  "p0:0 p1:0 p2:0 l:-1 to:-1 r:0] ;)"
+
+def testIss : TestM Unit := do
+  check "parse contracts" ((Iss.parseContract? "NOH").map (·.1) ==
+    some { kind := .null, hand := true, ouvert := true })
+  check "parse pickup" ((Iss.parseContract? "G.HT.H7").map (·.2.size) == some 2)
+  let some g := Iss.parseGame? issRecord | check "parse record" false
+  check "record players" (g.players == #["jeff", "Montana", "vaun"])
+  check "record auction" (g.bid == 20 && g.declarer == some 2 && g.auction == #v[0, 18, 20])
+  check "record contract" (g.contract == some { kind := .suit .clubs, hand := true })
+  let some s := g.stateBefore g.plays.size | check "replay" false
+  let (some d, some c) := (g.declarer, g.contract) | check "declarer" false
+  let r := scoreGame c d g.bid (g.deal.hands[d] ∪ g.deal.skat) s.outcome
+  check "replayed score matches ISS" (s.isOver && r.score == -96 && g.value == some (-96))
+    s!"{repr r}"
+  check "view before a card" ((g.viewBefore 3).map (·.seat) == some 2)
+
 def main : IO UInt32 := do
   let ((), t) ← (do
     testRules
@@ -243,6 +303,7 @@ def main : IO UInt32 := do
     testSolver
     testEngine
     testAuction
-    testSampler).run {}
+    testSampler
+    testIss).run {}
   IO.println s!"{t.passed} passed, {t.failed} failed"
   return if t.failed == 0 then 0 else 1

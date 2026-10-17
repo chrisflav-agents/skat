@@ -23,8 +23,12 @@ structure Agent where
   name : String
   /-- A new deal starts; the seat and its ten cards. -/
   newDeal : Seat → CardSet → IO Unit := fun _ _ => pure ()
-  /-- As the bidding player: bid `value`? -/
-  bid : AuctionView → Nat → IO Bool
+  /--
+  As the bidding player: the smallest value that may be bid is given. Answer
+  with a bid of at least that value (jump bids are allowed, ISkO 3.3.2) or
+  `none` to pass.
+  -/
+  bid : AuctionView → Nat → IO (Option Nat)
   /-- As the listening player: hold `value`? -/
   hold : AuctionView → Nat → IO Bool
   /-- Won the auction at the given bid: play without picking up the skat? -/

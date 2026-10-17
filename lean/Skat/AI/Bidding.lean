@@ -53,7 +53,7 @@ def ev (o : OptionEval) (bid : Nat) : Float :=
   let total := o.trials.foldl (init := 0.0) fun acc t =>
     let value := match c.kind with
       | .null => base
-      | _ => base * (t.matadors + 1 + (if c.hand then 1 else 0) + (if c.ouvert then 5 else 0))
+      | _ => base * (t.matadors + c.declaredLevel)
     if value < bid then
       acc - (2 * base * ((bid + base - 1) / base)).toFloat - 90.0
     else acc + outcomeScore c t.matadors t.outcome
@@ -112,6 +112,7 @@ def evaluateHand (cfg : BidConfig) (seat : Seat) (hand : CardSet) (g : Rng) :
     Array OptionEval × Rng := Id.run do
   let kinds := promisingKinds hand cfg.kinds
   let others := (CardSet.full.diff hand).toArray
+  let g0 := g
   let (rows, g) := parallelSamples cfg.samples cfg.tasks g fun g tt => Id.run do
     let (hands, skat, _) := dealOthers g seat hand others
     let twelve := hand ∪ skat
@@ -134,11 +135,49 @@ def evaluateHand (cfg : BidConfig) (seat : Seat) (hand : CardSet) (g : Rng) :
     if kind == .null then
       options := options.push
         { contract := { kind, hand := true, ouvert := true }, trials := handTrials }
+    else
+      -- schneider announced wins exactly when the hand game reaches 90 points
+      let announced := handTrials.map fun t =>
+        { t with outcome := if t.outcome == .lostSchneider then .lostSchneider
+                            else if t.outcome == .wonSchneider then .wonSchneider else .lost }
+      options := options.push
+        { contract := { kind, hand := true, schneiderAnnounced := true }, trials := announced }
+  -- schwarz announced and ouvert need their own solves (every trick); only try them
+  -- where the hand game often wins with schneider, on the same sampled deals
+  let schwarzKinds := (Array.range kinds.size).filter fun i =>
+    kinds[i]! != .null && Id.run do
+      let ts := rows.map (·[2 * i]!)
+      let n := (ts.filter (·.outcome == .wonSchneider)).size
+      return n.toFloat ≥ 0.5 * (max 1 ts.size).toFloat
+  if schwarzKinds.isEmpty then return (options, g)
+  let (rows2, _) := parallelSamples cfg.samples cfg.tasks g0 fun g tt => Id.run do
+    let (hands, skat, _) := dealOthers g seat hand others
+    let mut row := #[]
+    let mut tt := tt
+    for i in schwarzKinds do
+      let c := Contract.normalize { kind := kinds[i]!, hand := true, schwarzAnnounced := true }
+      let (a, tt') := trial c seat hands skat (hand ∪ skat) tt
+      tt := tt'
+      row := row.push a
+    return (row, tt)
+  for j in [0:schwarzKinds.size] do
+    let kind := kinds[schwarzKinds[j]!]!
+    let trials := rows2.map (·[j]!)
+    for ouvert in [false, true] do
+      options := options.push
+        { contract := Contract.normalize { kind, hand := true, schwarzAnnounced := true, ouvert }
+          trials }
   return (options, g)
 
-/-- Null ouvert is only worth it when nearly certain; the solver is optimistic for it. -/
+/--
+Announcements and open games are only worth it when nearly certain: the
+solver sees all cards and is optimistic for them.
+-/
 private def admissible (o : OptionEval) : Bool :=
-  !(o.contract.kind == .null && o.contract.ouvert) || o.winRate ≥ 0.95
+  let c := o.contract
+  let needed := if c.ouvert then 0.95 else if c.schwarzAnnounced then 0.9
+    else if c.schneiderAnnounced then 0.75 else 0.0
+  o.winRate ≥ needed
 
 /-- The best option at a bid. -/
 def bestOption (options : Array OptionEval) (bid : Nat) : Option OptionEval :=

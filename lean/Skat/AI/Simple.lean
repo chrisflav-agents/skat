@@ -19,7 +19,7 @@ def simpleAgent (name : String) (play : SimplePlay) (seed : Nat) : IO Agent := d
   let rng ← IO.mkRef (Rng.ofSeed seed)
   return {
     name
-    bid := fun v value => pure (value ≤ heuristicMaxBid v.hand)
+    bid := fun v value => pure (if value ≤ heuristicMaxBid v.hand then some value else none)
     hold := fun v value => pure (value ≤ heuristicMaxBid v.hand)
     playHand := fun _ _ => pure false
     discard := fun _ twelve bid =>

@@ -38,6 +38,9 @@ private def say (log : Log) (msg : String) : IO Unit :=
   | some f => f msg
   | none => pure ()
 
+/-- The smallest valid bid of at least `v` (the highest bid if `v` is above all). -/
+def validBid (v : Nat) : Nat := (nextBid (v - 1)).getD (bidValues.back?.getD 264)
+
 /--
 One bidding duel. `bidder` names values, `listener` holds or passes. Returns
 the winner and the value reached.
@@ -47,7 +50,8 @@ private partial def duel (agents : Vector Agent 3) (hands : Vector CardSet 3) (l
     IO (Seat × Nat × Vector Nat 3) := do
   let some next := nextBid value | return (listener, value, history)
   let view (s : Seat) : AuctionView := { seat := s, hand := hands[s], history }
-  if ← agents[bidder].bid (view bidder) next then
+  if let some said ← agents[bidder].bid (view bidder) next then
+    let next := validBid (max said next)
     say log s!"{bidder.name} bids {next}"
     let history := history.set bidder next
     let view (s : Seat) : AuctionView := { seat := s, hand := hands[s], history }
@@ -67,10 +71,11 @@ def auction (agents : Vector Agent 3) (hands : Vector CardSet 3) (log : Log) :
   let (w, v, history) ← duel agents hands log 1 0 0 #v[0, 0, 0]
   let (w, v, history) ← duel agents hands log 2 w v history
   if v > 0 then return (some (w, v), history)
-  -- nobody bid: forehand may still play at 18
-  if ← agents[0].bid { seat := 0, hand := hands[0], history } 18 then
-    say log s!"{Seat.name 0} bids 18"
-    return (some (0, 18), history.set 0 18)
+  -- nobody bid: forehand may still play (ISkO 3.3.6)
+  if let some said ← agents[0].bid { seat := 0, hand := hands[0], history } 18 then
+    let v := validBid (max said 18)
+    say log s!"{Seat.name 0} bids {v}"
+    return (some (0, v), history.set 0 v)
   say log "all players pass"
   return (none, history)
 
@@ -104,6 +109,14 @@ def playDeal (agents : Vector Agent 3) (deal : Deal) (log : Log := none) : IO De
   let contract ← agent.declare { view with hand := hands[declarer] } bid handGame
   let contract := Contract.normalize { contract with hand := handGame }
   say log s!"{declarer.name} plays {contract} (bid {bid})"
+  -- a null game below the bid cannot be played (ISkO 3.4.4)
+  if contract.kind == .null && contract.baseValue < bid then
+    let result := invalidNullResult contract declarer bid (deal.hands[declarer] ∪ deal.skat)
+    say log s!"{contract} cannot reach the bid of {bid}: {result.describe}"
+    for k in [0:3] do
+      agents[seatOf k].finish result
+    return { deal, declarer := some declarer, bid, contract := some contract, skat
+             result := some result }
   -- card play
   let mut state := PlayState.init contract declarer hands skat
   while !state.isOver do

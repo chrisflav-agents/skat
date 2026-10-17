@@ -49,6 +49,15 @@ def baseValue (c : Contract) : Nat :=
     | false, true => 46
     | true, true => 59
 
+/--
+Multiplier levels fixed by the declaration of a suit or grand game: game,
+hand, announced schneider and schwarz (each also counting the level itself,
+ISkO 5.2.1) and ouvert. Achieved schneider and schwarz come on top.
+-/
+def declaredLevel (c : Contract) : Nat :=
+  1 + (if c.hand then 1 else 0) + (if c.schneiderAnnounced then 2 else 0)
+    + (if c.schwarzAnnounced then 2 else 0) + (if c.ouvert then 1 else 0)
+
 def name (c : Contract) : String := Id.run do
   let mut parts := #[c.kind.name]
   if c.hand then parts := parts.push "Hand"
@@ -142,11 +151,11 @@ def scoreGame (contract : Contract) (declarer : Seat) (bid : Nat) (declarerCards
   match c.kind with
   | .null =>
     let won := o.declarerTricks == 0
+    -- a null game above the bid is never played, see `invalidNullResult`
     let overbid := base < bid
-    let value := if overbid then base * ((bid + base - 1) / base) else base
     let won := won && !overbid
-    { contract, declarer, bid, won, overbid, value
-      score := if won then value else -2 * (value : Int)
+    { contract, declarer, bid, won, overbid, value := base
+      score := if won then base else -2 * (base : Int)
       declarerPoints := o.declarerPoints, matadors := 0 }
   | _ =>
     let pts := o.declarerPoints
@@ -175,10 +184,26 @@ used for counting matadors (no schneider or schwarz assumed).
 def biddableValue (c : Contract) (cards : CardSet) : Nat :=
   match c.kind with
   | .null => c.baseValue
-  | _ =>
-    let level := 1 + (if c.hand then 1 else 0)
-      + (if c.schneiderAnnounced then 2 else 0) + (if c.schwarzAnnounced then 2 else 0)
-      + (if c.ouvert then 1 else 0)
-    c.baseValue * (matadors c.kind cards + level)
+  | _ => c.baseValue * (matadors c.kind cards + c.declaredLevel)
+
+/--
+A null game whose value is below the bid cannot be played (ISkO 3.4.4): the
+declaration ends the game as a lost suit or grand game, valued by the bid and
+the matadors. We charge the cheapest such game.
+-/
+def invalidNullResult (contract : Contract) (declarer : Seat) (bid : Nat)
+    (declarerCards : CardSet) : GameResult := Id.run do
+  let mut best : Option (Contract × Nat × Nat) := none
+  for kind in #[GameKind.suit .diamonds, .suit .hearts, .suit .spades, .suit .clubs, .grand] do
+    let c : Contract := { kind, hand := contract.hand }
+    let mats := matadors kind declarerCards
+    let base := c.baseValue
+    let value := base * max (mats + c.declaredLevel) ((bid + base - 1) / base)
+    match best with
+    | some (_, v, _) => if value < v then best := some (c, value, mats)
+    | none => best := some (c, value, mats)
+  let (charged, value, mats) := best.getD (contract, bid, 0)
+  return { contract := charged, declarer, bid, won := false, overbid := true, value
+           score := -2 * (value : Int), declarerPoints := 0, matadors := mats }
 
 end Skat

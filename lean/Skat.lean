@@ -14,3 +14,5 @@ import Skat.AI.Simple
 import Skat.AI.Pimc
 import Skat.AI.Bidding
 import Skat.AI.Engine
+import Skat.Iss
+import Skat.AI.Spec

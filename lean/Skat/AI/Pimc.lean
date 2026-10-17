@@ -36,9 +36,7 @@ def outcomeScore (c : Contract) (mats : Nat) (o : Outcome) : Float :=
     let v := base.toFloat
     if o == .won || o == .wonSchneider then v + 50.0 else -(2.0 * v + 90.0)
   | _ =>
-    let level := 1 + (if c.hand then 1 else 0) + (if c.schneiderAnnounced then 2 else 0)
-      + (if c.schwarzAnnounced then 2 else 0) + (if c.ouvert then 1 else 0)
-    let v := (base * (mats + level)).toFloat
+    let v := (base * (mats + c.declaredLevel)).toFloat
     let b := base.toFloat
     match o with
     | .won => v + 50.0
