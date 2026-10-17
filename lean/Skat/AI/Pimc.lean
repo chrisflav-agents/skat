@@ -35,7 +35,7 @@ deriving Inhabited, Repr
 /-- Load the location model named by `modelPath`. -/
 def PimcConfig.load (cfg : PimcConfig) : IO PimcConfig := do
   if cfg.modelPath.isEmpty || cfg.model.isSome then return cfg
-  return { cfg with model := some (← LocationModel.load cfg.modelPath) }
+  return { cfg with model := some (← Network.load cfg.modelPath) }
 
 /--
 Seeger-Fabian score of a game outcome for the declarer. A loss also counts the

@@ -1,4 +1,5 @@
 import Skat.Knowledge
+import Skat.Agent
 
 /-!
 # Game records of the International Skat Server
@@ -59,6 +60,8 @@ structure Game where
   deal : Deal
   /-- Highest value each seat bid or held. -/
   auction : Vector Nat 3
+  /-- The auction in order: a bid value, `1` for holding or `0` for passing. -/
+  calls : Array (Seat × Nat)
   bid : Nat
   declarer : Option Seat
   contract : Option Contract
@@ -70,6 +73,10 @@ structure Game where
   incomplete : Bool
   /-- The ISS score of the declarer (`v`), if any. -/
   value : Option Int
+  /-- The declarer's card points (`p`), unless the game ended by a penalty, timeout or leave. -/
+  points : Option Nat := none
+  /-- Schneider was reached by either side (`s`). -/
+  schneider : Bool := false
 deriving Inhabited
 
 private def field (line key : String) : Option String := do
@@ -96,6 +103,7 @@ def parseGame? (line : String) : Option Game := do
   let mut contract : Option Contract := none
   let mut skat := deal.skat
   let mut plays := #[]
+  let mut calls := #[]
   let mut incomplete := false
   let mut i := 2
   while i + 1 < toks.size do
@@ -110,9 +118,13 @@ def parseGame? (line : String) : Option Game := do
     else if let some v := act.toNat? then
       current := v
       auction := auction.set seat v
+      calls := calls.push (seat, v)
     else if act == "y" then
       auction := auction.set seat current
-    else if act == "p" || act == "s" then
+      calls := calls.push (seat, 1)
+    else if act == "p" then
+      calls := calls.push (seat, 0)
+    else if act == "s" then
       pure ()
     else if let some (c, shown) := parseContract? act then
       declarer := some seat
@@ -126,12 +138,18 @@ def parseGame? (line : String) : Option Game := do
     let w ← (res.splitOn " ").find? (·.startsWith "v:")
     let s := w.drop 2
     if s.startsWith "-" then (s.drop 1).toNat?.map fun n => -(n : Int) else s.toNat?.map (·)
-  if res.contains "penalty" || !(res.contains "l:-1") || !(res.contains "to:-1") then
-    incomplete := true
-  return { id, players, deal, auction, bid := auction.toArray.foldl max 0, declarer, contract
-           skat, plays, incomplete, value }
+  let num (key : String) : Option Nat := do
+    ((← (res.splitOn " ").find? (·.startsWith (key ++ ":"))).drop (key.length + 1)).toNat?
+  let aborted := res.contains "penalty" || !(res.contains "l:-1") || !(res.contains "to:-1")
+  if aborted then incomplete := true
+  return { id, players, deal, auction, calls, bid := auction.toArray.foldl max 0, declarer
+           contract, skat, plays, incomplete, value
+           points := if aborted then none else num "p", schneider := num "s" == some 1 }
 
 namespace Game
+
+/-- Games held out from training learned models: every 200th by id. -/
+def heldOut (g : Game) : Bool := g.id % 200 == 0
 
 /-- Hands at the start of the card play (after the declarer put the skat away). -/
 def startHands (g : Game) : Vector CardSet 3 :=
@@ -150,6 +168,22 @@ def stateBefore (g : Game) (n : Nat) : Option PlayState := do
     unless s.toMove == seat && s.legalMoves.contains card do none
     s := s.play card
   return s
+
+/-- The view of the caller before every call of the auction, and every seat's view after it. -/
+def callViews (g : Game) : Array AuctionView × Vector AuctionView 3 := Id.run do
+  let mut history : Vector Nat 3 := #v[0, 0, 0]
+  let mut passed : Vector Bool 3 := #v[false, false, false]
+  let mut current := 0
+  let mut views := #[]
+  for (seat, call) in g.calls do
+    views := views.push { seat, hand := g.deal.hands[seat], history, passed }
+    if call == 0 then passed := passed.set seat true
+    else
+      if call > 1 then current := call
+      history := history.set seat current
+  let after (k : Nat) : AuctionView :=
+    { seat := seatOf k, hand := g.deal.hands[seatOf k], history, passed }
+  return (views, #v[after 0, after 1, after 2])
 
 /-- What the seat to move sees in a card play state of this game. -/
 def viewOf (g : Game) (s : PlayState) : PlayView :=

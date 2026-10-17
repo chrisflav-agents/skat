@@ -10,14 +10,23 @@ scores with the recorded ones. Further modes compare the engine's decisions
 with the players' decisions at the same positions.
 -/
 
-def readGames (path : String) (limit : Nat) : IO (Array Game) := do
-  let h ← IO.FS.Handle.mk path .read
-  let mut games := #[]
-  while games.size < limit do
+/-- Run `f` on the games of a record file (`-` for standard input) until it returns false. -/
+def forGames (path : String) (f : Game → IO Bool) : IO Unit := do
+  let h ← if path == "-" then IO.getStdin
+    else IO.FS.Stream.ofHandle <$> IO.FS.Handle.mk path .read
+  repeat
     let line ← h.getLine
     if line.isEmpty then break
-    if let some g := parseGame? line then games := games.push g
-  return games
+    if let some g := parseGame? line then
+      unless ← f g do break
+
+def readGames (path : String) (limit : Nat) (keep : Game → Bool := fun _ => true) :
+    IO (Array Game) := do
+  let games ← IO.mkRef #[]
+  forGames path fun g => do
+    if keep g then games.modify (·.push g)
+    return (← games.get).size < limit
+  games.get
 
 def rulesCheck (games : Array Game) : IO Unit := do
   let mut checked := 0
@@ -180,6 +189,9 @@ def declareEval (games : Array Game) (who : String) (cfg : BidConfig) (limit : N
   let mut sameHand := 0
   let mut wouldBid := 0
   let mut bidDiff : Int := 0
+  -- predicted and real wins of the declared game (with the value model)
+  let mut predicted := 0.0
+  let mut won := 0
   let start ← IO.monoMsNow
   for game in games do
     if n ≥ limit then break
@@ -189,20 +201,31 @@ def declareEval (games : Array Game) (who : String) (cfg : BidConfig) (limit : N
     let hand := game.deal.hands[d]
     let (g1, g2) := g.split
     g := g2
-    let (handOpts, _) := evaluateHand cfg d hand g1
-    let mb := maxBid cfg handOpts
+    -- the declarer's last call is judged with the auction until then
+    let (views, after) := game.callViews
+    let last := (views.filter (·.seat == d)).back?.getD after[d]
+    let (handOpts, mb) := match cfg.value with
+      | none =>
+        let o := (evaluateHand cfg d hand g1 (some last)).1
+        (o, maxBid cfg o)
+      | some m => (valueOptions m after[d] true, maxBid cfg (valueOptions m last false))
     if mb ≥ game.bid then wouldBid := wouldBid + 1
+    if cfg.value.isSome then
+      if let some o := handOpts.find? fun o => o.contract.kind == c.kind &&
+          o.contract.hand == c.hand && !o.contract.ouvert && !o.contract.schneiderAnnounced then
+        predicted := predicted + o.winRate
+      if game.value.getD 0 > 0 then won := won + 1
     bidDiff := bidDiff + (mb : Int) - game.bid
     if c.hand then
       hands := hands + 1
       if let some o := bestOption handOpts game.bid then
         if o.contract.hand && o.contract.kind == c.kind then sameHand := sameHand + 1
-    else
+    else if cfg.samples > 0 then
       pickups := pickups + 1
       let twelve := hand ∪ game.deal.skat
       let (g1, g2) := g.split
       g := g2
-      let (opts, _) := evaluateSkat cfg d twelve g1
+      let (opts, _) := evaluateSkat cfg d twelve g1 (some after[d])
       if let some o := bestOption opts game.bid then
         if o.contract.kind == c.kind then sameKind := sameKind + 1
         if o.discard == game.skat then sameDiscard := sameDiscard + 1
@@ -215,6 +238,9 @@ def declareEval (games : Array Game) (who : String) (cfg : BidConfig) (limit : N
   IO.println (s!"{pickups} games with the skat picked up: same game " ++
     s!"{Stats.pct sameKind pickups}, same two cards put away {Stats.pct sameDiscard pickups}")
   IO.println s!"{hands} hand games: engine plays the same hand game {Stats.pct sameHand hands}"
+  if cfg.value.isSome then
+    IO.println (s!"declared games: predicted win rate {predicted / (max 1 n).toFloat}, " ++
+      s!"won {Stats.pct won n}")
 
 /-- Time the bidding evaluations of a few recorded declarers. -/
 def bidTiming (games : Array Game) (cfg : BidConfig) (count : Nat) : IO Unit := do
@@ -269,18 +295,17 @@ def sampledMarginals (v : PlayView) (n : Nat) (g : Rng) : Array UInt32 × Array 
 
 /--
 Export every card play position of the games (the mover's view, `featureWords` words) with the
-true locations of the cards of the other places (3 words). Every 200th game goes to the test
-file, with sampled marginals (192 more words).
+true locations of the cards of the other places (3 words). Held-out games go to the test file,
+with sampled marginals (192 more words).
 -/
-def exportPositions (games : Array Game) (train test : String) (samples : Nat) : IO Unit := do
+def exportPositions (path train test : String) (samples : Nat) : IO Unit := do
   let ht ← IO.FS.Handle.mk train .write
   let he ← IO.FS.Handle.mk test .write
-  let mut g := Rng.ofSeed 1
-  let mut counts := (0, 0)
-  for i in [0:games.size] do
-    let game := games[i]!
-    let (some d, some c) := (game.declarer, game.contract) | continue
-    let isTest := i % 200 == 0
+  let rng ← IO.mkRef (Rng.ofSeed 1)
+  let counts ← IO.mkRef (0, 0)
+  forGames path fun game => do
+    let (some d, some c) := (game.declarer, game.contract) | return true
+    let isTest := game.heldOut
     let mut s := PlayState.init c d game.startHands game.skat
     let mut buf := ByteArray.empty
     for (seat, card) in game.plays do
@@ -291,15 +316,15 @@ def exportPositions (games : Array Game) (train test : String) (samples : Nat) :
         (canon game.skat).bits]
       buf := pushWords buf (encodeView v ++ truth)
       if isTest then
-        let (g1, g2) := g.split
-        g := g2
-        let (uni, inf) := sampledMarginals v samples g1
+        let (uni, inf) := sampledMarginals v samples (← rng.modifyGet fun g => g.split)
         buf := pushWords buf (uni ++ inf)
-        counts := (counts.1, counts.2 + 1)
-      else counts := (counts.1 + 1, counts.2)
+        counts.modify fun (a, b) => (a, b + 1)
+      else counts.modify fun (a, b) => (a + 1, b)
       s := s.play card
     (if isTest then he else ht).write buf
-  IO.println s!"{counts.1} training positions, {counts.2} test positions"
+    return true
+  let (a, b) ← counts.get
+  IO.println s!"{a} training positions, {b} test positions"
 
 /--
 Log loss (nats per hidden card) of the true card locations in the test games of
@@ -320,7 +345,7 @@ def locationEval (games : Array Game) (m : LocationModel) (samples : Nat) (alpha
       let q := (Array.range 3).map fun p' => max 1.0e-3 (counts[p' * 32 + c]! / total)
       acc - Float.log (q[p]! / (q.foldl (· + ·) 0.0))
   for i in [0:games.size] do
-    if i % 200 != 0 || positions ≥ limit then continue
+    if !games[i]!.heldOut || positions ≥ limit then continue
     let game := games[i]!
     let (some d, some c) := (game.declarer, game.contract) | continue
     let canon := canonical c.kind
@@ -367,13 +392,126 @@ def locationEval (games : Array Game) (m : LocationModel) (samples : Nat) (alpha
   for a in [0:alphas.size] do
     IO.println s!"worlds weighted with alpha {alphas[a]!}: {per weighted[a]!}"
 
+def outcomeCode : Solver.Outcome → Nat
+  | .lostSchneider => 0
+  | .lost => 1
+  | .won => 2
+  | .wonSchneider => 3
+
+/--
+Open-hand outcomes of the twelve options of `seat` declaring in a deal: every kind of
+`GameKind.all` played hand (bits 4i, 4i+1) and after picking up the skat (bits 4i+2, 4i+3).
+-/
+def optionLabels (deal : Deal) (seat : Seat) (tt : Solver.TT) : UInt32 × Solver.TT := Id.run do
+  let hand := deal.hands[seat]
+  let twelve := hand ∪ deal.skat
+  let mut code := 0
+  let mut tt := tt
+  for i in [0:GameKind.all.size] do
+    let kind := GameKind.all[i]!
+    let (a, tt') := trial { kind, hand := true } seat deal.hands deal.skat twelve tt
+    let d := (bestDiscards kind twelve 1)[0]?.getD deal.skat
+    let (b, tt') := trial { kind } seat (deal.hands.set seat (twelve.diff d)) d twelve tt'
+    tt := tt'
+    code := code ||| (outcomeCode a.outcome <<< (4 * i)) ||| (outcomeCode b.outcome <<< (4 * i + 2))
+  return (code.toUInt32, tt)
+
+/--
+Rows of `bidWords` words and the label word for a game: for one seat (chosen by the game id), the
+view of its every call in the auction and, if it declared, its view after the auction, labelled
+with the outcomes of its options.
+-/
+def valueRows (game : Game) (tt : Solver.TT) : ByteArray × Solver.TT := Id.run do
+  let labelled := seatOf game.id
+  let (label, tt) := optionLabels game.deal labelled tt
+  let (views, after) := game.callViews
+  let mut buf := ByteArray.empty
+  for v in views do
+    if v.seat == labelled then buf := pushWords buf (encodeBid v false ++ #[label])
+  if game.declarer == some labelled then
+    buf := pushWords buf (encodeBid after[labelled] true ++ #[label])
+  return (buf, tt)
+
+/--
+For the declarer of a game, its view after the auction (with bit 6 of the info word set) and a
+label word with the real result of the declared game in the bits of the declared option, that
+option's index (2 * kind + 1 if the skat was picked up) in bits 24 to 27 and the open-hand
+outcome of the declared game, with the cards actually put away, in bits 28 and 29.
+-/
+def realValueRows (game : Game) (tt : Solver.TT) : ByteArray × Solver.TT := Id.run do
+  let (some d, some c, some v, some p) := (game.declarer, game.contract, game.value, game.points)
+    | return (.empty, tt)
+  if c.ouvert || c.schneiderAnnounced || c.schwarzAnnounced then return (.empty, tt)
+  let some i := GameKind.all.findIdx? (· == c.kind) | return (.empty, tt)
+  let schneider := game.schneider && c.kind != .null
+  let outcome : Solver.Outcome :=
+    if v > 0 then (if schneider then .wonSchneider else .won)
+    else if schneider && p ≤ 30 then .lostSchneider else .lost
+  let twelve := game.deal.hands[d] ∪ game.deal.skat
+  let (solved, tt) := trial c d (game.deal.hands.set d (twelve.diff game.skat)) game.skat twelve tt
+  let option := 2 * i + (if c.hand then 0 else 1)
+  let label := (outcomeCode outcome <<< (2 * option)) ||| (option <<< 24) |||
+    (outcomeCode solved.outcome <<< 28)
+  let w := encodeBid game.callViews.2[d] true
+  return (pushWords .empty (w.set! 1 (w[1]! ||| 64) ++ #[label.toUInt32]), tt)
+
+/-- Export the `rows` of up to `limit` games (held-out games to `test`), solving in parallel. -/
+def exportSolved (rows : Game → Solver.TT → ByteArray × Solver.TT) (path train test : String)
+    (limit : Nat) : IO Unit := do
+  let ht ← IO.FS.Handle.mk train .write
+  let he ← IO.FS.Handle.mk test .write
+  let batch ← IO.mkRef (#[] : Array Game)
+  let done ← IO.mkRef 0
+  let start ← IO.monoMsNow
+  let flush : IO Unit := do
+    let games ← batch.get
+    batch.set #[]
+    let tasks := (Array.range 16).map fun t => Task.spawn fun _ => Id.run do
+      let mut tt := Solver.emptyTable 30
+      let mut out := (ByteArray.empty, ByteArray.empty)
+      for i in [0:games.size] do
+        if i % 16 != t then continue
+        let (b, tt') := rows games[i]! tt
+        tt := tt'
+        out := if games[i]!.heldOut then (out.1, out.2 ++ b) else (out.1 ++ b, out.2)
+      return out
+    for task in tasks do
+      ht.write task.get.1
+      he.write task.get.2
+    done.modify (· + games.size)
+    let secs := ((← IO.monoMsNow) - start).toFloat / 1000.0
+    IO.println s!"[{secs}s] {← done.get} games"
+  forGames path fun g => do
+    batch.modify (·.push g)
+    if (← batch.get).size ≥ 1600 then flush
+    return (← done.get) + (← batch.get).size < limit
+  flush
+
+/--
+Export the auction views of all calls and the declarer's view after the auction (`bidWords`
+words) with the true cards of the next seat, the seat after and the skat (3 words).
+-/
+def exportAuctions (path train test : String) : IO Unit := do
+  let ht ← IO.FS.Handle.mk train .write
+  let he ← IO.FS.Handle.mk test .write
+  forGames path fun game => do
+    let (views, after) := game.callViews
+    let row (v : AuctionView) (over : Bool) : Array UInt32 :=
+      encodeBid v over ++
+        #[game.deal.hands[v.seat + 1].bits, game.deal.hands[v.seat + 2].bits, game.deal.skat.bits]
+    let mut buf := views.foldl (fun b v => pushWords b (row v false)) ByteArray.empty
+    if let some d := game.declarer then buf := pushWords buf (row after[d] true)
+    (if game.heldOut then he else ht).write buf
+    return true
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["rules", path] => rulesCheck (← readGames path 1000000000); return 0
   | ["rules", path, n] => rulesCheck (← readGames path (n.toNat?.getD 1000)); return 0
   | "declare" :: path :: who :: count :: settings =>
     let cfg ← IO.ofExcept (parseEngineConfig (",".intercalate settings))
-    declareEval (← readGames path 1000000000) who cfg.bid (count.toNat?.getD 200)
+    let games ← readGames path 1000000000 (·.heldOut)
+    declareEval games who (← cfg.bid.load) (count.toNat?.getD 200)
     return 0
   | "bidtime" :: path :: count :: settings =>
     let cfg ← IO.ofExcept (parseEngineConfig (",".intercalate settings))
@@ -381,16 +519,24 @@ def main (args : List String) : IO UInt32 := do
     return 0
   | "play" :: path :: who :: positions :: settings =>
     let cfg ← IO.ofExcept (parseEngineConfig (",".intercalate settings))
-    playEval (← readGames path 1000000000) who (← cfg.pimc.load) 2 (positions.toNat?.getD 500)
+    let games ← readGames path 1000000000 (·.heldOut)
+    playEval games who (← cfg.pimc.load) 2 (positions.toNat?.getD 500)
     return 0
   | "locations" :: path :: model :: samples :: limit :: alphas =>
-    let m ← LocationModel.load model
+    let m ← Network.load model
     let alphas := alphas.toArray.map fun a => (a.toNat?.getD 100).toFloat / 100.0
     locationEval (← readGames path 1000000000) m (samples.toNat?.getD 400) alphas
       (limit.toNat?.getD 5000)
     return 0
+  | ["values", path, train, test, limit] =>
+    exportSolved valueRows path train test (limit.toNat?.getD 1000)
+    return 0
+  | ["realvalues", path, train, test, limit] =>
+    exportSolved realValueRows path train test (limit.toNat?.getD 1000)
+    return 0
+  | ["auctions", path, train, test] => exportAuctions path train test; return 0
   | ["export", path, train, test, samples] =>
-    exportPositions (← readGames path 1000000000) train test (samples.toNat?.getD 400)
+    exportPositions path train test (samples.toNat?.getD 400)
     return 0
   | _ =>
     IO.eprintln "usage: skat-eval rules FILE [N]"

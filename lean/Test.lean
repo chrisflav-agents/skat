@@ -307,6 +307,47 @@ def testFeatures : TestM Unit := do
   check "clubs games unchanged" (AI.canonical (.suit .clubs) (parse "H7 CJ") == parse "H7 CJ")
   check "grand unchanged" (AI.canonical .grand (parse "H7 CJ") == parse "H7 CJ")
 
+/-- Little-endian bytes of a matrix in the weights file format. -/
+def matrixBytes (rows cols : Nat) (xs : Array Float) : ByteArray := Id.run do
+  let mut b := ByteArray.empty
+  for w in #[rows.toUInt32, cols.toUInt32] do
+    for k in [0:4] do b := b.push (w >>> (8 * k).toUInt32).toUInt8
+  for x in xs do
+    for k in [0:8] do b := b.push (x.toBits >>> (8 * k).toUInt64).toUInt8
+  return b
+
+def testNetworks : TestM Unit := do
+  -- 2 inputs → 2 hidden units (rectified) → 1 output
+  let bytes := matrixBytes 2 2 #[1.0, -1.0, 2.0, 1.0] ++ matrixBytes 1 2 #[0.0, 0.5] ++
+    matrixBytes 2 1 #[1.0, 2.0] ++ matrixBytes 1 1 #[-1.0]
+  match AI.Network.parse bytes with
+  | .error e => check "parse network" false e
+  | .ok m =>
+    check "network layers" (m.layers.size == 2)
+    -- hidden: relu(3 * 1 + 1 * 2, 3 * -1 + 1 * 1 + 0.5) = (5, 0); output 5 - 1
+    let y := m.forward (FloatArray.mk #[3.0, 1.0])
+    check "network forward" (y.size == 1 && y[0]! == 4.0) s!"{y}"
+  -- a value model with all logits zero predicts every outcome with probability 1/4
+  let zero := matrixBytes 72 48 (Array.replicate (72 * 48) 0.0) ++
+    matrixBytes 1 48 (Array.replicate 48 0.0)
+  let .ok vm := AI.Network.parse zero | check "parse value model" false
+  let hand := CardSet.ofList
+    (["CJ", "SJ", "HJ", "CA", "CT", "CK", "CQ", "C9", "SA", "HA"].filterMap Card.parse?)
+  let opts := AI.valueOptions vm { seat := 0, hand, history := #v[0, 0, 0] } false
+  check "value options" (opts.size == 18)
+  let clubs := opts.find? (·.contract == { kind := .suit .clubs })
+  let near (x y : Float) : Bool := (x - y).abs < 1e-9
+  check "value option weights" ((clubs.map fun o => near o.totalWeight 1.0) == some true)
+  check "value option win rate" ((clubs.map fun o => near o.winRate 0.5) == some true)
+  -- calibrated: lost schneider, lost, won, won schneider win 0, 0.5, 1, 1 of the time
+  let rates := #[0.0, 0.5, 1.0, 1.0].flatMap (Array.replicate 12)
+  let .ok cm := AI.Network.parse (zero ++ matrixBytes 4 12 rates ++
+    matrixBytes 1 12 (Array.replicate 12 0.0)) | check "parse calibrated model" false
+  let opts := AI.valueOptions cm { seat := 0, hand, history := #v[0, 0, 0] } false
+  let clubs := opts.find? (·.contract == { kind := .suit .clubs })
+  check "calibrated win rate" ((clubs.map fun o => near o.winRate 0.625) == some true)
+  check "calibrated weights" ((clubs.map fun o => near o.totalWeight 1.0) == some true)
+
 def main : IO UInt32 := do
   let ((), t) ← (do
     testRules
@@ -316,6 +357,7 @@ def main : IO UInt32 := do
     testAuction
     testSampler
     testIss
-    testFeatures).run {}
+    testFeatures
+    testNetworks).run {}
   IO.println s!"{t.passed} passed, {t.failed} failed"
   return if t.failed == 0 then 0 else 1

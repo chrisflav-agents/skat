@@ -12,7 +12,10 @@ Engine settings: `worlds` (PIMC worlds per card), `oversample`, `inference`
 (0/1), `samples` (sampled deals per bidding evaluation), `kinds` (game kinds
 considered), `discards` (discards tried per kind), `threshold` (minimum
 expected score to bid on), `tasks` (parallel tasks per decision), `model` (weights
-file of a learned location model) and `alpha` (its temperature in percent).
+file of a learned location model), `alpha` (its temperature in percent) and
+`value` (weights file of a learned hand evaluation for bidding), `auction` (weights
+file of a learned card location model for the auction weighting the deals of
+the sampled bidding and skat evaluation), `bidalpha` and `bidoversample`.
 -/
 
 namespace Skat.AI
@@ -35,6 +38,10 @@ private def setting (cfg : EngineConfig) (kv : String) : Except String EngineCon
   | "kinds" => return { cfg with bid.kinds := ← nat }
   | "discards" => return { cfg with bid.discards := ← nat }
   | "threshold" => return { cfg with bid.threshold := Float.ofInt (← int) }
+  | "auction" => return { cfg with bid.auctionPath := value }
+  | "bidalpha" => return { cfg with bid.alpha := (← nat).toFloat / 100.0 }
+  | "bidoversample" => return { cfg with bid.oversample := ← nat }
+  | "value" => return { cfg with bid.valuePath := value }
   | "model" => return { cfg with pimc.modelPath := value }
   | "alpha" => return { cfg with pimc.alpha := (← nat).toFloat / 100.0 }
   | "tasks" => return { cfg with pimc.tasks := ← nat, bid.tasks := ← nat }
@@ -56,7 +63,7 @@ def agentOfSpec (spec : String) (tasks : Nat) (verbose : Bool := false) :
       { pimc := { tasks }, bid := { tasks }, verbose }
     let cfg ← parseEngineConfig (":".intercalate rest) base
     return fun seed => do
-      engineAgent spec { cfg with pimc := ← cfg.pimc.load } seed
+      engineAgent spec { cfg with pimc := ← cfg.pimc.load, bid := ← cfg.bid.load } seed
   | _ => throw s!"unknown agent '{spec}' (use simple, random or engine[:settings])"
 
 end Skat.AI

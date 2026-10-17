@@ -17,6 +17,8 @@ structure AuctionView where
   hand : CardSet
   /-- Highest value each seat has bid or held so far (0 if it never did). -/
   history : Vector Nat 3
+  /-- Seats that have passed. -/
+  passed : Vector Bool 3 := #v[false, false, false]
 deriving Inhabited
 
 structure Agent where

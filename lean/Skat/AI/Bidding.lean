@@ -25,12 +25,32 @@ structure BidConfig where
   /-- Minimum expected score for bidding on. -/
   threshold : Float := 0.0
   tasks : Nat := 16
+  /-- Learned hand evaluation replacing the sampled one (see `ValueModel`). -/
+  value : Option Network := none
+  /-- Weights file of `value`, loaded by `BidConfig.load`. -/
+  valuePath : String := ""
+  /-- Learned card locations from the auction weighting the sampled deals (`AuctionModel`). -/
+  auction : Option Network := none
+  /-- Weights file of `auction`. -/
+  auctionPath : String := ""
+  /-- With the auction model, draw this many candidates per evaluated deal. -/
+  oversample : Nat := 4
+  /-- Temperature of the auction model's deal weights. -/
+  alpha : Float := 0.6
 deriving Inhabited, Repr
 
-/-- One sampled outcome of a contract. -/
+/-- Load the models named by `valuePath` and `auctionPath`. -/
+def BidConfig.load (cfg : BidConfig) : IO BidConfig := do
+  let cfg ← if cfg.valuePath.isEmpty || cfg.value.isSome then pure cfg
+    else pure { cfg with value := some (← Network.load cfg.valuePath) }
+  if cfg.auctionPath.isEmpty || cfg.auction.isSome then return cfg
+  return { cfg with auction := some (← Network.load cfg.auctionPath) }
+
+/-- One sampled (or predicted, with a probability as weight) outcome of a contract. -/
 structure Trial where
   outcome : Outcome
   matadors : Nat
+  weight : Float := 1.0
 deriving Inhabited
 
 structure OptionEval where
@@ -42,9 +62,11 @@ deriving Inhabited
 
 namespace OptionEval
 
+def totalWeight (o : OptionEval) : Float := o.trials.foldl (· + ·.weight) 0.0
+
 def winRate (o : OptionEval) : Float :=
   let w := o.trials.filter fun t => t.outcome == .won || t.outcome == .wonSchneider
-  w.size.toFloat / (max 1 o.trials.size).toFloat
+  if o.trials.isEmpty then 0.0 else w.foldl (· + ·.weight) 0.0 / o.totalWeight
 
 /-- Expected tournament score when playing this option at bid `bid`. -/
 def ev (o : OptionEval) (bid : Nat) : Float :=
@@ -55,9 +77,9 @@ def ev (o : OptionEval) (bid : Nat) : Float :=
       | .null => base
       | _ => base * (t.matadors + c.declaredLevel)
     if value < bid then
-      acc - (2 * base * ((bid + base - 1) / base)).toFloat - 90.0
-    else acc + outcomeScore c t.matadors t.outcome
-  total / (max 1 o.trials.size).toFloat
+      acc - t.weight * ((2 * base * ((bid + base - 1) / base)).toFloat + 90.0)
+    else acc + t.weight * outcomeScore c t.matadors t.outcome
+  if o.trials.isEmpty then 0.0 else total / o.totalWeight
 
 end OptionEval
 
@@ -84,37 +106,66 @@ private def dealOthers (g : Rng) (seat : Seat) (mine : CardSet) (cards : Array C
     |>.set s1 a |>.set s2 b
   (hands, rest, g)
 
-/-- Run independent sample computations in parallel tasks, one solver table per task. -/
-private def parallelSamples {α : Type} (n tasks : Nat) (g : Rng) (f : Rng → TT → α × TT) :
-    Array α × Rng :=
-  Id.run do
-    let mut g := g
-    let mut gens := #[]
-    for _ in [0:n] do
-      let (h, g') := g.split
-      g := g'
-      gens := gens.push h
-    let chunk := (n + tasks - 1) / max 1 tasks
-    let ts := (Array.range (max 1 tasks)).filterMap fun t =>
-      let part := gens.extract (t * chunk) ((t + 1) * chunk)
-      if part.isEmpty then none
-      else some <| Task.spawn fun _ =>
-        (part.foldl (init := (#[], emptyTable 30)) fun (acc, tt) g =>
-          let (a, tt) := f g tt
-          (acc.push a, tt)).1
-    return (ts.flatMap Task.get, g)
+/--
+Deals of the cards other than `mine`: the hands of the other seats and the rest (the skat, or
+nothing when the seat holds twelve cards). With the auction model and the seat's view of the
+auction, candidates are resampled by how well they explain the auction.
+-/
+def drawDeals (cfg : BidConfig) (seat : Seat) (mine : CardSet) (view : Option AuctionView)
+    (over : Bool) (g : Rng) : Array (Vector CardSet 3 × CardSet) × Rng := Id.run do
+  let others := (CardSet.full.diff mine).toArray
+  let weighted := cfg.auction.isSome && view.isSome
+  let n := if weighted then cfg.samples * cfg.oversample else cfg.samples
+  let mut g := g
+  let mut deals := #[]
+  for _ in [0:n] do
+    let (hands, rest, g') := dealOthers g seat mine others
+    g := g'
+    deals := deals.push (hands, rest)
+  let (some m, some v) := (cfg.auction, view) | return (deals, g)
+  let probs := auctionProbs m v over
+  let skatKnown := mine.size == 12
+  let logs := deals.map fun (hands, rest) =>
+    auctionLogWeight probs seat hands rest skatKnown cfg.alpha
+  let top := logs.foldl max (-1.0e30)
+  let weights := logs.map fun l => Float.exp (l - top)
+  let total := weights.foldl (· + ·) 0.0
+  -- systematic resampling by weight
+  let (u, g') := g.unit
+  g := g'
+  let step := total / cfg.samples.toFloat
+  let mut target := u * step
+  let mut acc := 0.0
+  let mut out := #[]
+  for i in [0:deals.size] do
+    acc := acc + weights[i]!
+    while out.size < cfg.samples && target < acc do
+      out := out.push deals[i]!
+      target := target + step
+  return (out, g)
+
+/-- Map over items in parallel tasks, one solver table per task. -/
+private def parallelMap {α β : Type} [Inhabited α] (xs : Array β) (tasks : Nat)
+    (f : β → TT → α × TT) : Array α :=
+  let chunk := (xs.size + tasks - 1) / max 1 tasks
+  let ts := (Array.range (max 1 tasks)).filterMap fun t =>
+    let part := xs.extract (t * chunk) ((t + 1) * chunk)
+    if part.isEmpty then none
+    else some <| Task.spawn fun _ =>
+      (part.foldl (init := (#[], emptyTable 30)) fun (acc, tt) x =>
+        let (a, tt) := f x tt
+        (acc.push a, tt)).1
+  ts.flatMap Task.get
 
 /--
-Evaluate a ten card hand before the auction: hand and skat-pickup variants of
-the promising game kinds.
+Evaluate a ten card hand: hand and skat-pickup variants of the promising game kinds. With the
+auction model, `view` is what the seat has seen of the auction.
 -/
-def evaluateHand (cfg : BidConfig) (seat : Seat) (hand : CardSet) (g : Rng) :
-    Array OptionEval × Rng := Id.run do
+def evaluateHand (cfg : BidConfig) (seat : Seat) (hand : CardSet) (g : Rng)
+    (view : Option AuctionView := none) : Array OptionEval × Rng := Id.run do
   let kinds := promisingKinds hand cfg.kinds
-  let others := (CardSet.full.diff hand).toArray
-  let g0 := g
-  let (rows, g) := parallelSamples cfg.samples cfg.tasks g fun g tt => Id.run do
-    let (hands, skat, _) := dealOthers g seat hand others
+  let (deals, g) := drawDeals cfg seat hand view false g
+  let rows := parallelMap deals cfg.tasks fun (hands, skat) tt => Id.run do
     let twelve := hand ∪ skat
     let mut row := #[]
     let mut tt := tt
@@ -150,8 +201,7 @@ def evaluateHand (cfg : BidConfig) (seat : Seat) (hand : CardSet) (g : Rng) :
       let n := (ts.filter (·.outcome == .wonSchneider)).size
       return n.toFloat ≥ 0.5 * (max 1 ts.size).toFloat
   if schwarzKinds.isEmpty then return (options, g)
-  let (rows2, _) := parallelSamples cfg.samples cfg.tasks g0 fun g tt => Id.run do
-    let (hands, skat, _) := dealOthers g seat hand others
+  let rows2 := parallelMap deals cfg.tasks fun (hands, skat) tt => Id.run do
     let mut row := #[]
     let mut tt := tt
     for i in schwarzKinds do
@@ -194,13 +244,12 @@ def maxBid (cfg : BidConfig) (options : Array OptionEval) : Nat :=
     | none => acc
 
 /-- After picking up the skat: evaluate kinds and discards of the twelve cards. -/
-def evaluateSkat (cfg : BidConfig) (seat : Seat) (twelve : CardSet) (g : Rng) :
-    Array OptionEval × Rng :=
+def evaluateSkat (cfg : BidConfig) (seat : Seat) (twelve : CardSet) (g : Rng)
+    (view : Option AuctionView := none) : Array OptionEval × Rng :=
   let kinds := promisingKinds twelve cfg.kinds
   let combos := kinds.flatMap fun kind => (bestDiscards kind twelve cfg.discards).map (kind, ·)
-  let others := (CardSet.full.diff twelve).toArray
-  let (rows, g) := parallelSamples cfg.samples cfg.tasks g fun g tt => Id.run do
-    let (hands, _, _) := dealOthers g seat ∅ others
+  let (deals, g) := drawDeals cfg seat twelve view true g
+  let rows := parallelMap deals cfg.tasks fun (hands, _) tt => Id.run do
     let mut row := #[]
     let mut tt := tt
     for (kind, d) in combos do

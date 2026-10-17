@@ -1,4 +1,4 @@
-import Skat.AI.Bidding
+import Skat.AI.Value
 
 /-!
 # The engine player
@@ -28,33 +28,37 @@ def engineAgent (name : String) (cfg : EngineConfig) (seed : Nat) : IO Agent := 
   let fresh : IO Rng := rng.modifyGet fun g => g.split
   let note (msg : String) : IO Unit :=
     if cfg.verbose then IO.println s!"  [{name}] {msg}" else pure ()
-  let options : IO (Array OptionEval) := do
+  let options (v : AuctionView) (over : Bool) : IO (Array OptionEval) := do
+    if let some m := cfg.bid.value then
+      let o := valueOptions m v over
+      note s!"maximum bid {maxBid cfg.bid o} with values {v.history.toArray}"
+      return o
     let s ← st.get
     if let some o := s.options then return o
-    let (o, _) := evaluateHand cfg.bid s.seat s.hand (← fresh)
+    let (o, _) := evaluateHand cfg.bid s.seat s.hand (← fresh) (some v)
     st.modify fun s => { s with options := some o }
     for opt in o do
       note s!"{opt.contract}: win rate {opt.winRate}, expected score at 18: {opt.ev 18}"
     note s!"maximum bid {maxBid cfg.bid o}"
     return o
-  let willBid (value : Nat) : IO Bool := do
-    return value ≤ maxBid cfg.bid (← options)
+  let willBid (v : AuctionView) (value : Nat) : IO Bool := do
+    return value ≤ maxBid cfg.bid (← options v false)
   return {
     name
     newDeal := fun seat hand => st.set { seat, hand }
-    bid := fun _ value => do return if ← willBid value then some value else none
-    hold := fun _ value => willBid value
-    playHand := fun _ bid => do
-      match bestOption (← options) bid with
+    bid := fun v value => do return if ← willBid v value then some value else none
+    hold := fun v value => willBid v value
+    playHand := fun v bid => do
+      match bestOption (← options v true) bid with
       | some o =>
         if o.contract.hand then
           st.modify fun s => { s with choice := some o }
           return true
         return false
       | none => return false
-    discard := fun _ twelve bid => do
+    discard := fun v twelve bid => do
       let s ← st.get
-      let (opts, _) := evaluateSkat cfg.bid s.seat twelve (← fresh)
+      let (opts, _) := evaluateSkat cfg.bid s.seat twelve (← fresh) (some v)
       for o in opts do
         note s!"{o.contract} putting away {o.discard}: win rate {o.winRate}, expected {o.ev bid}"
       match bestOption opts bid with

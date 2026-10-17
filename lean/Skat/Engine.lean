@@ -46,33 +46,34 @@ One bidding duel. `bidder` names values, `listener` holds or passes. Returns
 the winner and the value reached.
 -/
 private partial def duel (agents : Vector Agent 3) (hands : Vector CardSet 3) (log : Log)
-    (bidder listener : Seat) (value : Nat) (history : Vector Nat 3) :
-    IO (Seat × Nat × Vector Nat 3) := do
-  let some next := nextBid value | return (listener, value, history)
-  let view (s : Seat) : AuctionView := { seat := s, hand := hands[s], history }
+    (bidder listener : Seat) (value : Nat) (history : Vector Nat 3) (passed : Vector Bool 3) :
+    IO (Seat × Nat × Vector Nat 3 × Vector Bool 3) := do
+  let some next := nextBid value | return (listener, value, history, passed)
+  let view (s : Seat) : AuctionView := { seat := s, hand := hands[s], history, passed }
   if let some said ← agents[bidder].bid (view bidder) next then
     let next := validBid (max said next)
     say log s!"{bidder.name} bids {next}"
     let history := history.set bidder next
-    let view (s : Seat) : AuctionView := { seat := s, hand := hands[s], history }
+    let view (s : Seat) : AuctionView := { seat := s, hand := hands[s], history, passed }
     if ← agents[listener].hold (view listener) next then
       say log s!"{listener.name} holds {next}"
-      duel agents hands log bidder listener next (history.set listener next)
+      duel agents hands log bidder listener next (history.set listener next) passed
     else
       say log s!"{listener.name} passes"
-      return (bidder, next, history)
+      return (bidder, next, history, passed.set listener true)
   else
     say log s!"{bidder.name} passes"
-    return (listener, value, history)
+    return (listener, value, history, passed.set bidder true)
 
 /-- Run the auction. Returns the declarer and the bid, or `none` if all pass. -/
 def auction (agents : Vector Agent 3) (hands : Vector CardSet 3) (log : Log) :
     IO (Option (Seat × Nat) × Vector Nat 3) := do
-  let (w, v, history) ← duel agents hands log 1 0 0 #v[0, 0, 0]
-  let (w, v, history) ← duel agents hands log 2 w v history
+  let none3 : Vector Bool 3 := #v[false, false, false]
+  let (w, v, history, passed) ← duel agents hands log 1 0 0 #v[0, 0, 0] none3
+  let (w, v, history, passed) ← duel agents hands log 2 w v history passed
   if v > 0 then return (some (w, v), history)
   -- nobody bid: forehand may still play (ISkO 3.3.6)
-  if let some said ← agents[0].bid { seat := 0, hand := hands[0], history } 18 then
+  if let some said ← agents[0].bid { seat := 0, hand := hands[0], history, passed } 18 then
     let v := validBid (max said 18)
     say log s!"{Seat.name 0} bids {v}"
     return (some (0, v), history.set 0 v)

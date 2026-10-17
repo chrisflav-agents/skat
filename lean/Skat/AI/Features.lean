@@ -1,4 +1,5 @@
 import Skat.Knowledge
+import Skat.Agent
 
 /-!
 # Encoding a player's view for learned models
@@ -14,6 +15,11 @@ the declarer's open hand, the current trick. Word 13 packs the contract
 relative seats of declarer and forehand, the trick number and the number of
 cards in the current trick. Word 14 packs the auction values of the relative
 seats, 9 bits each.
+
+An `AuctionView` is encoded as 3 words: the hand; the seat (0 forehand, 1
+middlehand, 2 rearhand), whether the auction is over (bit 2) and which
+relative seats 0-2 passed (bits 3-5); the values bid or held by relative
+seats 0-2, 9 bits each.
 -/
 
 namespace Skat.AI
@@ -66,5 +72,16 @@ def encodeView (v : PlayView) : Array UInt32 := Id.run do
   let bids := (min 511 v.auction[rel 0]) ||| (min 511 v.auction[rel 1] <<< 9) |||
     (min 511 v.auction[rel 2] <<< 18)
   return w.push bids.toUInt32
+
+def bidWords : Nat := 3
+
+def encodeBid (v : AuctionView) (over : Bool) : Array UInt32 := Id.run do
+  let rel (k : Nat) : Seat := v.seat + seatOf k
+  let mut info := v.seat.val ||| (if over then 4 else 0)
+  let mut values := 0
+  for k in [0:3] do
+    if v.passed[rel k] then info := info ||| (1 <<< (3 + k))
+    values := values ||| (min 511 v.history[rel k] <<< (9 * k))
+  return #[v.hand.bits, info.toUInt32, values.toUInt32]
 
 end Skat.AI
