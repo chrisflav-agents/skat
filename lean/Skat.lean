@@ -16,3 +16,4 @@ import Skat.AI.Bidding
 import Skat.AI.Engine
 import Skat.Iss
 import Skat.AI.Spec
+import Skat.AI.Features

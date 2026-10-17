@@ -295,6 +295,17 @@ def testIss : TestM Unit := do
   check "replayed score matches ISS" (s.isOver && r.score == -96 && g.value == some (-96))
     s!"{repr r}"
   check "view before a card" ((g.viewBefore 3).map (·.seat) == some 2)
+  let some v := g.viewBefore 0 | check "first view" false
+  let w := AI.encodeView v
+  check "encoded view" (w.size == AI.featureWords && w[0]! == (AI.canonical c.kind v.hand).bits)
+  check "encoded auction" (w[14]! == (0 ||| (18 <<< 9) ||| (20 <<< 18)).toUInt32)
+
+def testFeatures : TestM Unit := do
+  let parse (s : String) := CardSet.ofList ((s.splitOn " ").filterMap Card.parse?)
+  check "trump suit becomes clubs"
+    (AI.canonical (.suit .hearts) (parse "H7 CJ SA DT") == parse "C7 HJ SA DT")
+  check "clubs games unchanged" (AI.canonical (.suit .clubs) (parse "H7 CJ") == parse "H7 CJ")
+  check "grand unchanged" (AI.canonical .grand (parse "H7 CJ") == parse "H7 CJ")
 
 def main : IO UInt32 := do
   let ((), t) ← (do
@@ -304,6 +315,7 @@ def main : IO UInt32 := do
     testEngine
     testAuction
     testSampler
-    testIss).run {}
+    testIss
+    testFeatures).run {}
   IO.println s!"{t.passed} passed, {t.failed} failed"
   return if t.failed == 0 then 0 else 1

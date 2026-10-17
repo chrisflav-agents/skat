@@ -1,4 +1,5 @@
 import Skat.Solver
+import Skat.AI.Infer
 import Skat.Agent
 
 /-!
@@ -21,9 +22,20 @@ structure PimcConfig where
   /-- With inference, draw this many candidates per evaluated world and resample by weight. -/
   oversample : Nat := 4
   inference : Bool := true
+  /-- Learned location model replacing the hand-written inference (see `LocationModel`). -/
+  model : Option LocationModel := none
+  /-- Weights file of `model`, loaded by `PimcConfig.load`. -/
+  modelPath : String := ""
+  /-- Temperature of the model's world weights. -/
+  alpha : Float := 1.0
   /-- Parallel tasks per decision. -/
   tasks : Nat := 16
 deriving Inhabited, Repr
+
+/-- Load the location model named by `modelPath`. -/
+def PimcConfig.load (cfg : PimcConfig) : IO PimcConfig := do
+  if cfg.modelPath.isEmpty || cfg.model.isSome then return cfg
+  return { cfg with model := some (← LocationModel.load cfg.modelPath) }
 
 /--
 Seeger-Fabian score of a game outcome for the declarer. A loss also counts the
@@ -97,7 +109,13 @@ def drawWorlds (cfg : PimcConfig) (v : PlayView) (g : Rng) : Array World × Rng 
     cands := cands.push w
   if !cfg.inference then return (cands, g)
   -- systematic resampling by weight
-  let weights := cands.map (worldWeight v)
+  let weights := match cfg.model with
+    | none => cands.map (worldWeight v)
+    | some m =>
+      let probs := locationProbs m v
+      let logs := cands.map (modelLogWeight v probs cfg.alpha)
+      let top := logs.foldl max (-1.0e30)
+      logs.map fun l => Float.exp (l - top)
   let total := weights.foldl (· + ·) 0.0
   if total ≤ 0.0 then return (cands.take cfg.worlds, g)
   let (u, g') := g.unit

@@ -143,8 +143,8 @@ def playEval (games : Array Game) (who : String) (cfg : PimcConfig) (perGame lim
       let some v := game.viewBefore n | continue
       let some s := game.stateBefore n | continue
       let played := game.plays[n]!.2
-      let (engine, _, g') := pimcChoose cfg v g
-      g := g'
+      -- the engine's randomness does not influence which positions are chosen
+      let (engine, _, _) := pimcChoose cfg v (Rng.ofSeed (game.id * 31 + n))
       let moves := s.legalMoves.toArray
       let d := s.declarer
       let mats := matadors s.contract.kind (game.deal.hands[d] ∪ game.deal.skat)
@@ -235,6 +235,138 @@ def bidTiming (games : Array Game) (cfg : BidConfig) (count : Nat) : IO Unit := 
     IO.println (s!"{c}: hand evaluation {t1 - t0} ms ({opts.size} options {kinds}), " ++
       s!"skat evaluation {t2 - t1} ms ({opts2.size} options)")
 
+/-- Append words as little-endian bytes. -/
+def pushWords (b : ByteArray) (ws : Array UInt32) : ByteArray :=
+  ws.foldl (init := b) fun b (w : UInt32) =>
+    ((b.push w.toUInt8).push (w >>> 8).toUInt8 |>.push (w >>> 16).toUInt8).push (w >>> 24).toUInt8
+
+/--
+Probabilities that each hidden card is in relative place 0 (next seat), 1 (the seat after) or 2
+(skat), from `n` uniformly sampled worlds, unweighted and weighted by `worldWeight`. Indexed by
+place * 32 + canonical card, scaled to 0-65535.
+-/
+def sampledMarginals (v : PlayView) (n : Nat) (g : Rng) : Array UInt32 × Array UInt32 := Id.run do
+  let sampler := Sampler.ofView v
+  let mut uni := Array.replicate 96 0.0
+  let mut inf := Array.replicate 96 0.0
+  if !sampler.consistent then return (uni.map fun _ => 0, inf.map fun _ => 0)
+  let canon := canonical v.contract.kind
+  let mut g := g
+  let mut total := 0.0
+  for _ in [0:n] do
+    let (w, g') := sampler.sample g
+    g := g'
+    let wt := worldWeight v w
+    total := total + wt
+    let places := #[w.hands[v.seat + 1], w.hands[v.seat + 2], w.skat]
+    for p in [0:3] do
+      for c in canon places[p]! do
+        let i := p * 32 + c.idx.toNat
+        uni := uni.set! i (uni[i]! + 1.0)
+        inf := inf.set! i (inf[i]! + wt)
+  let scale (t : Float) (x : Float) : UInt32 := (x / t * 65535.0).round.toUInt32
+  return (uni.map (scale n.toFloat), inf.map (scale (if total > 0.0 then total else 1.0)))
+
+/--
+Export every card play position of the games (the mover's view, `featureWords` words) with the
+true locations of the cards of the other places (3 words). Every 200th game goes to the test
+file, with sampled marginals (192 more words).
+-/
+def exportPositions (games : Array Game) (train test : String) (samples : Nat) : IO Unit := do
+  let ht ← IO.FS.Handle.mk train .write
+  let he ← IO.FS.Handle.mk test .write
+  let mut g := Rng.ofSeed 1
+  let mut counts := (0, 0)
+  for i in [0:games.size] do
+    let game := games[i]!
+    let (some d, some c) := (game.declarer, game.contract) | continue
+    let isTest := i % 200 == 0
+    let mut s := PlayState.init c d game.startHands game.skat
+    let mut buf := ByteArray.empty
+    for (seat, card) in game.plays do
+      unless s.toMove == seat && s.legalMoves.contains card do break
+      let v := game.viewOf s
+      let canon := canonical c.kind
+      let truth := #[(canon s.hands[seat + 1]).bits, (canon s.hands[seat + 2]).bits,
+        (canon game.skat).bits]
+      buf := pushWords buf (encodeView v ++ truth)
+      if isTest then
+        let (g1, g2) := g.split
+        g := g2
+        let (uni, inf) := sampledMarginals v samples g1
+        buf := pushWords buf (uni ++ inf)
+        counts := (counts.1, counts.2 + 1)
+      else counts := (counts.1 + 1, counts.2)
+      s := s.play card
+    (if isTest then he else ht).write buf
+  IO.println s!"{counts.1} training positions, {counts.2} test positions"
+
+/--
+Log loss (nats per hidden card) of the true card locations in the test games of
+`exportPositions`: the model's direct predictions, and the location frequencies of `samples`
+sampled worlds, uniform and weighted by the model with temperatures `alphas`.
+-/
+def locationEval (games : Array Game) (m : LocationModel) (samples : Nat) (alphas : Array Float)
+    (limit : Nat) : IO Unit := do
+  let mut g := Rng.ofSeed 3
+  let mut cards := 0
+  let mut direct := 0.0
+  let mut uniform := 0.0
+  let mut weighted := Array.replicate alphas.size 0.0
+  let mut positions := 0
+  let loss (counts : Array Float) (total : Float) (truth : Array (Nat × Nat)) : Float :=
+    truth.foldl (init := 0.0) fun acc (p, c) =>
+      -- the same smoothing as for exported marginals
+      let q := (Array.range 3).map fun p' => max 1.0e-3 (counts[p' * 32 + c]! / total)
+      acc - Float.log (q[p]! / (q.foldl (· + ·) 0.0))
+  for i in [0:games.size] do
+    if i % 200 != 0 || positions ≥ limit then continue
+    let game := games[i]!
+    let (some d, some c) := (game.declarer, game.contract) | continue
+    let canon := canonical c.kind
+    let mut s := PlayState.init c d game.startHands game.skat
+    for (seat, card) in game.plays do
+      unless s.toMove == seat && s.legalMoves.contains card do break
+      let v := game.viewOf s
+      let sampler := Sampler.ofView v
+      let known := (v.skat.getD ∅) ∪ (if seat == d then ∅ else v.openHand.getD ∅)
+      let truePlaces := #[s.hands[seat + 1], s.hands[seat + 2], game.skat]
+      let truth := (Array.range 3).flatMap fun p =>
+        (canon (truePlaces[p]!.diff known)).toArray.map fun c => (p, c.idx.toNat)
+      s := s.play card
+      if !sampler.consistent || truth.isEmpty then continue
+      positions := positions + 1
+      cards := cards + truth.size
+      let probs := locationProbs m v
+      direct := direct + loss probs.toList.toArray 1.0 truth
+      let mut worlds := #[]
+      for _ in [0:samples] do
+        let (w, g') := sampler.sample g
+        g := g'
+        worlds := worlds.push w
+      let count (wts : Array Float) : Array Float := Id.run do
+        let mut acc := Array.replicate 96 0.0
+        for k in [0:worlds.size] do
+          let w := worlds[k]!
+          let places := #[w.hands[seat + 1], w.hands[seat + 2], w.skat]
+          for p in [0:3] do
+            for c in canon (places[p]!.diff known) do
+              let j := p * 32 + c.idx.toNat
+              acc := acc.set! j (acc[j]! + wts[k]!)
+        return acc
+      uniform := uniform + loss (count (worlds.map fun _ => 1.0)) samples.toFloat truth
+      let logs := worlds.map (modelLogWeight v probs 1.0)
+      for a in [0:alphas.size] do
+        let top := logs.foldl max (-1.0e30)
+        let wts := logs.map fun l => Float.exp (alphas[a]! * (l - top))
+        let total := wts.foldl (· + ·) 0.0
+        weighted := weighted.modify a (· + loss (count wts) total truth)
+  let per (x : Float) := x / (max 1 cards).toFloat
+  IO.println s!"{positions} positions, {cards} hidden cards"
+  IO.println s!"model directly: {per direct}, uniform worlds: {per uniform}"
+  for a in [0:alphas.size] do
+    IO.println s!"worlds weighted with alpha {alphas[a]!}: {per weighted[a]!}"
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["rules", path] => rulesCheck (← readGames path 1000000000); return 0
@@ -249,7 +381,16 @@ def main (args : List String) : IO UInt32 := do
     return 0
   | "play" :: path :: who :: positions :: settings =>
     let cfg ← IO.ofExcept (parseEngineConfig (",".intercalate settings))
-    playEval (← readGames path 1000000000) who cfg.pimc 2 (positions.toNat?.getD 500)
+    playEval (← readGames path 1000000000) who (← cfg.pimc.load) 2 (positions.toNat?.getD 500)
+    return 0
+  | "locations" :: path :: model :: samples :: limit :: alphas =>
+    let m ← LocationModel.load model
+    let alphas := alphas.toArray.map fun a => (a.toNat?.getD 100).toFloat / 100.0
+    locationEval (← readGames path 1000000000) m (samples.toNat?.getD 400) alphas
+      (limit.toNat?.getD 5000)
+    return 0
+  | ["export", path, train, test, samples] =>
+    exportPositions (← readGames path 1000000000) train test (samples.toNat?.getD 400)
     return 0
   | _ =>
     IO.eprintln "usage: skat-eval rules FILE [N]"

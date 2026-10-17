@@ -11,7 +11,8 @@ Agents for matches and evaluations are named by a spec string: `simple`,
 Engine settings: `worlds` (PIMC worlds per card), `oversample`, `inference`
 (0/1), `samples` (sampled deals per bidding evaluation), `kinds` (game kinds
 considered), `discards` (discards tried per kind), `threshold` (minimum
-expected score to bid on), `tasks` (parallel tasks per decision).
+expected score to bid on), `tasks` (parallel tasks per decision), `model` (weights
+file of a learned location model) and `alpha` (its temperature in percent).
 -/
 
 namespace Skat.AI
@@ -34,6 +35,8 @@ private def setting (cfg : EngineConfig) (kv : String) : Except String EngineCon
   | "kinds" => return { cfg with bid.kinds := ← nat }
   | "discards" => return { cfg with bid.discards := ← nat }
   | "threshold" => return { cfg with bid.threshold := Float.ofInt (← int) }
+  | "model" => return { cfg with pimc.modelPath := value }
+  | "alpha" => return { cfg with pimc.alpha := (← nat).toFloat / 100.0 }
   | "tasks" => return { cfg with pimc.tasks := ← nat, bid.tasks := ← nat }
   | _ => throw s!"unknown engine setting {key}"
 
@@ -52,7 +55,8 @@ def agentOfSpec (spec : String) (tasks : Nat) (verbose : Bool := false) :
     let base : EngineConfig :=
       { pimc := { tasks }, bid := { tasks }, verbose }
     let cfg ← parseEngineConfig (":".intercalate rest) base
-    return fun seed => engineAgent spec cfg seed
+    return fun seed => do
+      engineAgent spec { cfg with pimc := ← cfg.pimc.load } seed
   | _ => throw s!"unknown agent '{spec}' (use simple, random or engine[:settings])"
 
 end Skat.AI

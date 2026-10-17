@@ -151,16 +151,19 @@ def stateBefore (g : Game) (n : Nat) : Option PlayState := do
     s := s.play card
   return s
 
-/-- What the seat to move saw before the `n`-th card. -/
-def viewBefore (g : Game) (n : Nat) : Option PlayView := do
-  let s ← g.stateBefore n
+/-- What the seat to move sees in a card play state of this game. -/
+def viewOf (g : Game) (s : PlayState) : PlayView :=
   let seat := s.toMove
-  let c ← g.contract
-  return { seat, hand := s.hands[seat], declarer := s.declarer, contract := c, bid := g.bid
-           tricks := s.tricks, trick := s.trick
-           skat := if seat == s.declarer && !c.hand then some g.skat else none
-           openHand := if c.ouvert then some s.hands[s.declarer] else none
-           auction := g.auction }
+  let c := s.contract
+  { seat, hand := s.hands[seat], declarer := s.declarer, contract := c, bid := g.bid
+    tricks := s.tricks, trick := s.trick
+    skat := if seat == s.declarer && !c.hand then some g.skat else none
+    openHand := if c.ouvert then some s.hands[s.declarer] else none
+    auction := g.auction }
+
+/-- What the seat to move saw before the `n`-th card. -/
+def viewBefore (g : Game) (n : Nat) : Option PlayView :=
+  (g.stateBefore n).map g.viewOf
 
 end Game
 
