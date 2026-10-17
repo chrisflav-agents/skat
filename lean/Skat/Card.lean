@@ -122,6 +122,15 @@ private def deBruijnTable : Array UInt8 :=
   let low := x &&& (0 - x)
   (deBruijnTable[((low * 0x077CB531) >>> 27).toNat]!).toNat
 
+/-- Index of the highest set bit. Requires `x ≠ 0`. -/
+@[inline] def highestBit32 (x : UInt32) : Nat :=
+  let x := x ||| (x >>> (1 : UInt32))
+  let x := x ||| (x >>> (2 : UInt32))
+  let x := x ||| (x >>> (4 : UInt32))
+  let x := x ||| (x >>> (8 : UInt32))
+  let x := x ||| (x >>> (16 : UInt32))
+  lowestBit32 (x - (x >>> (1 : UInt32)))
+
 /-- A set of cards as a 32-bit mask. -/
 structure CardSet where
   bits : UInt32

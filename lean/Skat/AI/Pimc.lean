@@ -71,13 +71,20 @@ def positionOf (v : PlayView) (w : World) : Position :=
     defenderTricks := ft }
 
 /-- Score of each move in one world, from the declarer's point of view. -/
-def evalWorld (v : PlayView) (moves : Array Card) (w : World) : Array Float :=
+def evalWorld (v : PlayView) (moves : Array Card) (w : World) (tt : TT) : Array Float × TT :=
   let pos := positionOf v w
   let playedBy := v.playedBy
   let mats := matadors v.contract.kind (w.hands[v.declarer] ∪ playedBy[v.declarer] ∪ w.skat)
-  (runFresh (moves.mapM fun m => do
+  runReusing tt (moves.mapM fun m => do
     let o ← outcome (pos.play m)
-    pure (outcomeScore v.contract mats o))).1
+    pure (outcomeScore v.contract mats o))
+
+/-- Evaluate worlds in sequence, reusing one transposition table. -/
+def evalWorlds (v : PlayView) (moves : Array Card) (ws : Array World) : Array (Array Float) :=
+  let cards := (v.hand.size * 3) + v.trick.cards.size
+  (ws.foldl (init := (#[], emptyTable cards)) fun (acc, tt) w =>
+    let (row, tt) := evalWorld v moves w tt
+    (acc.push row, tt)).1
 
 /-- Draw worlds for a decision, resampled by inference weight if enabled. -/
 def drawWorlds (cfg : PimcConfig) (v : PlayView) (g : Rng) : Array World × Rng := Id.run do
@@ -124,7 +131,7 @@ def pimcChoose (cfg : PimcConfig) (v : PlayView) (g : Rng) :
   let tasks := (Array.range (max 1 cfg.tasks)).filterMap fun t =>
     let part := worlds.extract (t * chunk) ((t + 1) * chunk)
     if part.isEmpty then none
-    else some <| Task.spawn fun _ => part.map (evalWorld v moves)
+    else some <| Task.spawn fun _ => evalWorlds v moves part
   let results := tasks.flatMap Task.get
   let sign : Float := if v.seat == v.declarer then 1.0 else -1.0
   let avg := (Array.range moves.size).map fun i =>

@@ -107,7 +107,7 @@ def testScoring : TestM Unit := do
 
 def testSolver : TestM Unit := do
   let mut g := Rng.ofSeed 7
-  for i in [0:300] do
+  for i in [0:1000] do
     let k := 2 + i % 3
     let (p, g') := randomPosition g k
     g := g'
@@ -236,29 +236,7 @@ def testSampler : TestM Unit := do
     (counts[0]! + counts[1]! == 3000 && counts[0]! > 1350 && counts[1]! > 1350)
     s!"{counts}"
 
-def benchSolver : IO Unit := do
-  let mut g := Rng.ofSeed 99
-  for kind in GameKind.all do
-    let mut nodes := 0
-    let mut wins := 0
-    let start ← IO.monoMsNow
-    let n := 40
-    for _ in [0:n] do
-      let (deal, g') := Deal.random g
-      g := g'
-      let s := PlayState.init { kind } 0 deal.hands deal.skat
-      let (o, k) := runFresh (outcome (Position.ofState s))
-      nodes := nodes + k
-      if o == .won || o == .wonSchneider then wins := wins + 1
-    let ms := (← IO.monoMsNow) - start
-    let perDeal := ms.toFloat / n.toFloat
-    IO.println s!"{kind}: {n} deals in {ms} ms ({perDeal} ms/deal, {nodes / n} nodes/deal)"
-    IO.println s!"  declarer wins {wins}"
-
-def main (args : List String) : IO UInt32 := do
-  if args == ["bench"] then
-    benchSolver
-    return 0
+def main : IO UInt32 := do
   let ((), t) ← (do
     testRules
     testScoring

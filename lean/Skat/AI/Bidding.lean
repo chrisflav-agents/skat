@@ -61,14 +61,15 @@ def ev (o : OptionEval) (bid : Nat) : Float :=
 
 end OptionEval
 
-/-- Play a contract out in a fully known deal (forehand leads). -/
+/-- Play a contract out in a fully known deal (forehand leads), reusing a solver table. -/
 def trial (contract : Contract) (declarer : Seat) (hands : Vector CardSet 3) (skat : CardSet)
-    (matCards : CardSet) : Trial :=
+    (matCards : CardSet) (tt : TT) : Trial × TT :=
   let pos : Position :=
     { hands, leader := 0, table := #[], declarer, contract
       declarerPoints := if contract.kind == .null then 0 else skat.points
       declarerTricks := 0, defenderTricks := 0 }
-  { outcome := (runFresh (outcome pos)).1, matadors := matadors contract.kind matCards }
+  let (o, tt) := runReusing tt (outcome pos)
+  ({ outcome := o, matadors := matadors contract.kind matCards }, tt)
 
 /-- Split `cards` randomly into the hands of the two seats other than `seat`, plus a rest. -/
 private def dealOthers (g : Rng) (seat : Seat) (mine : CardSet) (cards : Array Card) :
@@ -83,8 +84,9 @@ private def dealOthers (g : Rng) (seat : Seat) (mine : CardSet) (cards : Array C
     |>.set s1 a |>.set s2 b
   (hands, rest, g)
 
-/-- Run independent sample computations in parallel tasks. -/
-private def parallelSamples {α : Type} (n tasks : Nat) (g : Rng) (f : Rng → α) : Array α × Rng :=
+/-- Run independent sample computations in parallel tasks, one solver table per task. -/
+private def parallelSamples {α : Type} (n tasks : Nat) (g : Rng) (f : Rng → TT → α × TT) :
+    Array α × Rng :=
   Id.run do
     let mut g := g
     let mut gens := #[]
@@ -95,7 +97,11 @@ private def parallelSamples {α : Type} (n tasks : Nat) (g : Rng) (f : Rng → �
     let chunk := (n + tasks - 1) / max 1 tasks
     let ts := (Array.range (max 1 tasks)).filterMap fun t =>
       let part := gens.extract (t * chunk) ((t + 1) * chunk)
-      if part.isEmpty then none else some (Task.spawn fun _ => part.map f)
+      if part.isEmpty then none
+      else some <| Task.spawn fun _ =>
+        (part.foldl (init := (#[], emptyTable 30)) fun (acc, tt) g =>
+          let (a, tt) := f g tt
+          (acc.push a, tt)).1
     return (ts.flatMap Task.get, g)
 
 /--
@@ -106,13 +112,18 @@ def evaluateHand (cfg : BidConfig) (seat : Seat) (hand : CardSet) (g : Rng) :
     Array OptionEval × Rng := Id.run do
   let kinds := promisingKinds hand cfg.kinds
   let others := (CardSet.full.diff hand).toArray
-  let (rows, g) := parallelSamples cfg.samples cfg.tasks g fun g =>
+  let (rows, g) := parallelSamples cfg.samples cfg.tasks g fun g tt => Id.run do
     let (hands, skat, _) := dealOthers g seat hand others
-    kinds.flatMap fun kind =>
-      let twelve := hand ∪ skat
+    let twelve := hand ∪ skat
+    let mut row := #[]
+    let mut tt := tt
+    for kind in kinds do
       let d := (bestDiscards kind twelve 1)[0]?.getD skat
-      #[trial { kind, hand := true } seat hands skat twelve,
-        trial { kind } seat (hands.set seat (twelve.diff d)) d twelve]
+      let (a, tt') := trial { kind, hand := true } seat hands skat twelve tt
+      let (b, tt') := trial { kind } seat (hands.set seat (twelve.diff d)) d twelve tt'
+      tt := tt'
+      row := (row.push a).push b
+    return (row, tt)
   let mut options := #[]
   for i in [0:kinds.size] do
     let kind := kinds[i]!
@@ -149,10 +160,15 @@ def evaluateSkat (cfg : BidConfig) (seat : Seat) (twelve : CardSet) (g : Rng) :
   let kinds := promisingKinds twelve cfg.kinds
   let combos := kinds.flatMap fun kind => (bestDiscards kind twelve cfg.discards).map (kind, ·)
   let others := (CardSet.full.diff twelve).toArray
-  let (rows, g) := parallelSamples cfg.samples cfg.tasks g fun g =>
+  let (rows, g) := parallelSamples cfg.samples cfg.tasks g fun g tt => Id.run do
     let (hands, _, _) := dealOthers g seat ∅ others
-    combos.map fun (kind, d) =>
-      trial { kind } seat (hands.set seat (twelve.diff d)) d twelve
+    let mut row := #[]
+    let mut tt := tt
+    for (kind, d) in combos do
+      let (a, tt') := trial { kind } seat (hands.set seat (twelve.diff d)) d twelve tt
+      tt := tt'
+      row := row.push a
+    return (row, tt)
   let options := (Array.range combos.size).map fun i =>
     let (kind, d) := combos[i]!
     { contract := { kind }, discard := d, trials := rows.map (·[i]!) : OptionEval }
