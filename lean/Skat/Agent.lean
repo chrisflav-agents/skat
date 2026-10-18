@@ -29,8 +29,8 @@ inductive Event where
   | hold (bidder listener : Seat) (held : Bool)
   /-- All seats passed; the deal is not played. -/
   | passedIn
-  /-- `declarer` announced `contract`. -/
-  | declared (declarer : Seat) (contract : Contract)
+  /-- `declarer` announced `contract`, showing its cards in an ouvert game. -/
+  | declared (declarer : Seat) (contract : Contract) (shown : Option CardSet)
   /-- `seat` played `card`. -/
   | played (seat : Seat) (card : Card)
 

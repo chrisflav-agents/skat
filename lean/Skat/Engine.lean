@@ -120,7 +120,8 @@ def playDeal (agents : Vector Agent 3) (deal : Deal) (log : Log := none) : IO De
   let contract ← agent.declare { view with hand := hands[declarer] } bid handGame
   let contract := Contract.normalize { contract with hand := handGame }
   say log s!"{declarer.name} plays {contract} (bid {bid})"
-  tell agents (.declared declarer contract)
+  let shown := if contract.ouvert then some hands[declarer] else none
+  tell agents (.declared declarer contract shown)
   -- a null game below the bid cannot be played (ISkO 3.4.4)
   if contract.kind == .null && contract.baseValue < bid then
     let result := invalidNullResult contract declarer bid (deal.hands[declarer] ∪ deal.skat)

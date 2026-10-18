@@ -4,6 +4,7 @@ Usage:
   train.py locations TRAIN TEST OUT [EPOCHS [HIDDEN]]
   train.py values TRAIN TEST OUT [EPOCHS [HIDDEN]]
   train.py auctions TRAIN TEST OUT [EPOCHS [HIDDEN]]
+  train.py joint TRAIN TEST OUT [EPOCHS [HIDDEN [INIT]]]
 
 `locations` trains the card location model on the output of
 `skat-eval export` and compares its log loss with uniform sampling and the
@@ -11,7 +12,9 @@ hand-written inference. `values` trains the hand evaluation for bidding on
 the output of `skat-eval values` and calibrates it to real results with the
 output of `skat-eval realvalues` (TRAIN and TEST list both, separated by a
 comma), `auctions` the location of the other cards during the auction on the
-output of `skat-eval auctions`. OUT receives the weights in the format of
+output of `skat-eval auctions`, `joint` the joint model of the hidden cards
+on the output of `skat-eval export` (optionally starting from the weights of
+a location model INIT). OUT receives the weights in the format of
 `Network` (Skat/AI/Network.lean).
 """
 import itertools
@@ -110,6 +113,98 @@ class Locations:
                    for p in (uni, heu, probs)]
             print(f'{name:12s} ' + '  '.join(
                 f'{n} {ll:.4f}/{acc:.3f}' for n, (ll, acc) in zip(names, row)))
+
+
+class Joint(Locations):
+    """Where is each hidden card, given the places of some other hidden cards.
+
+    The inputs are those of `Locations` followed by 3 x 32 bits: the cards
+    known to be in the next seat, the seat after and the skat. Trained with
+    a random part of the hidden cards revealed, the network gives the
+    conditional distributions of a joint model of the hidden cards: placing
+    the cards one after another gives a whole deal and its probability.
+    """
+
+    def features(self, w, revealed=None):
+        x = super().features(w)
+        if revealed is None:
+            revealed = np.zeros((len(w), 96), np.float32)
+        return np.concatenate([x, revealed.reshape(len(w), 96)], axis=1)
+
+    def capacities(self, w):
+        """How many hidden cards each place holds (n, 3)."""
+        decl = (w[:, 13].astype(np.int64) >> 8) & 3
+        caps = np.zeros((len(w), 3), np.float32)
+        for p in range(2):
+            caps[:, p] = 10 - bits(w[:, 2 + p][:, None]).sum(1)
+            caps[(w[:, 11] != 0) & (decl == p + 1), p] = 0
+        caps[:, 2] = np.where(w[:, 10] == 0, 2, 0)
+        return caps
+
+    def conditioned(self, w, t, allowed, revealed):
+        """Inputs and allowed places given the revealed (n, 32) cards."""
+        placed = t * revealed[:, :, None]
+        full = placed.sum(1) >= self.capacities(w)
+        allowed = allowed * (1.0 - full[:, None, :])
+        return self.features(w, placed.transpose(0, 2, 1)), allowed
+
+    def batch(self, w, rng):
+        t, allowed, hidden = self.targets(w)
+        fraction = rng.random(len(w))[:, None]
+        revealed = hidden * (rng.random((len(w), 32)) < fraction)
+        x, allowed = self.conditioned(w, t, allowed, revealed)
+        return x, t, allowed, hidden * (1.0 - revealed)
+
+    def chain(self, model, w, rng):
+        """Log loss of whole deals, placing the cards in a random order: by
+        the joint model, by its marginals only restricted by the hand sizes,
+        and by its marginals alone."""
+        t, allowed, hidden = self.targets(w)
+        order = np.argsort(rng.random((len(w), 32)) + (1 - hidden) * 2, axis=1)
+        revealed = np.zeros((len(w), 32), np.float32)
+        joint = np.zeros(len(w))
+        sized = np.zeros(len(w))
+        rows = np.arange(len(w))
+        z0, _ = model.forward(self.features(w))
+        for k in range(int(hidden.sum(1).max())):
+            card = order[:, k]
+            active = hidden[rows, card] > 0
+            x, allowed_k = self.conditioned(w, t, allowed, revealed)
+            z, _ = model.forward(x)
+            truth = t[rows, card]
+            for logits, total in ((z, joint), (z0, sized)):
+                p = softmax(self.logits(logits), allowed_k)[rows, card]
+                ll = -np.log(np.maximum((p * truth).sum(1), 1e-12))
+                total += np.where(active, ll, 0.0)
+            revealed[rows, card] = np.where(active, 1.0, revealed[rows, card])
+        p = softmax(self.logits(z0), allowed)
+        marginal = (-np.log(np.maximum((p * t).sum(2), 1e-12)) * hidden).sum(1)
+        return joint, sized, marginal, hidden.sum(1)
+
+    def report(self, test, probs, t, weight, model=None):
+        super().report(test, probs, t, weight)
+        if model is None:
+            return
+        rng = np.random.default_rng(1)
+        sel = rng.choice(len(test), min(len(test), 20000), replace=False)
+        w = test[np.sort(sel)]
+        parts = [self.chain(model, w[i:i + 4096], rng)
+                 for i in range(0, len(w), 4096)]
+        joint, sized, marginal, n = (np.concatenate([p[k] for p in parts])
+                                     for k in range(4))
+        trick = (w[:, 13].astype(np.int64) >> 12) & 15
+        print('log loss per hidden card of whole deals (nats): joint model '
+              '(chain rule, random order), marginals with hand sizes, '
+              'marginals')
+        for name, g in (('all', np.ones(len(w), bool)),
+                        ('trick 1', trick == 0),
+                        ('tricks 2-4', (trick >= 1) & (trick <= 3)),
+                        ('tricks 5-7', (trick >= 4) & (trick <= 6)),
+                        ('tricks 8-10', trick >= 7)):
+            cards = max(n[g].sum(), 1)
+            print(f'{name:12s} joint {joint[g].sum() / cards:.4f}  '
+                  f'sized {sized[g].sum() / cards:.4f}  '
+                  f'marginals {marginal[g].sum() / cards:.4f}')
 
 
 class Values:
@@ -276,6 +371,21 @@ class Model:
             vh = self.v[k] / (1 - 0.999 ** self.t)
             self.p[k] -= lr * mh / (np.sqrt(vh) + 1e-8)
 
+    def load(self, path):
+        """Start from saved weights; missing input rows start at zero."""
+        b = open(path, 'rb').read()
+        pos, mats = 0, []
+        while pos < len(b):
+            r, c = np.frombuffer(b[pos:pos + 8], '<u4')
+            pos += 8
+            mats.append(np.frombuffer(b[pos:pos + 8 * r * c], '<f8')
+                        .reshape(r, c).astype(np.float32))
+            pos += 8 * r * c
+        for k, i in (('1', 0), ('2', 2), ('3', 4)):
+            w = np.zeros_like(self.p['W' + k])
+            w[:len(mats[i])] = mats[i]
+            self.p['W' + k], self.p['b' + k] = w, mats[i + 1][0].copy()
+
     def save(self, path):
         with open(path, 'wb') as f:
             for k in ('1', '2', '3'):
@@ -331,7 +441,9 @@ def main():
     mode, train_path, test_path, out = sys.argv[1:5]
     epochs = float(sys.argv[5]) if len(sys.argv) > 5 else 1.0
     hidden = int(sys.argv[6]) if len(sys.argv) > 6 else 512
-    tasks = {'locations': Locations, 'values': Values, 'auctions': Auctions}
+    init = sys.argv[7] if len(sys.argv) > 7 else None
+    tasks = {'locations': Locations, 'values': Values, 'auctions': Auctions,
+             'joint': Joint}
     task = tasks[mode]()
     # files may still be growing: use their complete rows; TRAIN and TEST
     # may be lists of files separated by commas
@@ -358,6 +470,8 @@ def main():
         fit = ((test[:, 1] >> 6) & 1) == 0
     n_out = task.groups * task.classes
     model = Model(task.features(test[:1]).shape[1], hidden, n_out, rng)
+    if init:
+        model.load(init)
     batch = 1024
     steps = int(epochs * len(train) / batch)
     start = time.time()
@@ -365,8 +479,12 @@ def main():
         rows = np.asarray(train[np.sort(rng.integers(0, len(train), batch))])
         if mode == 'values':
             rows = task.augment(rows, rng)
-        z, cache = model.forward(task.features(rows))
-        t, allowed, weight = task.targets(rows)
+        if mode == 'joint':
+            x, t, allowed, weight = task.batch(rows, rng)
+        else:
+            x = task.features(rows)
+            t, allowed, weight = task.targets(rows)
+        z, cache = model.forward(x)
         logits = task.logits(z)
         p = softmax(logits, allowed)
         n = max(weight.sum(), 1.0)
@@ -399,7 +517,10 @@ def main():
                 f.write(a.astype('<f8').tobytes())
         calibrated = calibrate(probs, rates)
         probs = np.where(fit[:, None, None], probs, calibrated)
-    task.report(test, probs, t_test, w_test)
+    if mode == 'joint':
+        task.report(test, probs, t_test, w_test, model)
+    else:
+        task.report(test, probs, t_test, w_test)
 
 
 main()

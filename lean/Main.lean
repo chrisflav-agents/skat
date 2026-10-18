@@ -19,6 +19,7 @@ structure Options where
   humans : String := "0"
   bot : String := "engine"
   delay : Nat := 1000
+  joint : Option String := none
 deriving Inhabited
 
 def usage : String :=
@@ -44,6 +45,7 @@ options:
   --humans LIST  table seats of web players, e.g. 0,2 (default 0)
   --bot SPEC     table agent in the other seats (default engine)
   --delay MS     least time a table agent takes per decision (default 1000)
+  --joint FILE   joint model of the hidden cards: show its predictions at the table
   --verbose      print the engine's evaluations
 
 agent specs: simple, random, or engine with optional settings, e.g.
@@ -71,6 +73,7 @@ def parseOptions : List String → Options → Except String Options
       | "--humans" => pure { o with humans := value }
       | "--bot" => pure { o with bot := value }
       | "--delay" => do pure { o with delay := ← num }
+      | "--joint" => pure { o with joint := some value }
       | _ => .error s!"unknown option {flag}"
     parseOptions rest o
   | [flag], _ => .error s!"unknown or incomplete option {flag}"
@@ -145,7 +148,8 @@ def table (o : Options) : IO Unit := do
   let clock ← IO.monoNanosNow
   let seed := if o.seedSet then o.seed else clock % 1000000007
   let (deal, _) := Deal.random (Rng.ofSeed seed)
-  Web.runTable humans.toArray bot deal seed o.delay
+  let joint ← o.joint.mapM Network.load
+  Web.runTable humans.toArray bot deal seed o.delay joint
 
 def main (args : List String) : IO UInt32 := do
   match args with

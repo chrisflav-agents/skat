@@ -157,4 +157,32 @@ def pimcChoose (cfg : PimcConfig) (v : PlayView) (g : Rng) :
     if avg[i]! > avg[best]! then best := i
   return (moves[best]!, moves.zip avg, g)
 
+/-- How a card does in sampled worlds, for the player to move. -/
+structure MoveValue where
+  card : Card
+  /-- Share of the worlds in which the player's side wins the game with this card. -/
+  win : Float
+  /-- Average tournament score of the player's side (the declarer's, or minus it). -/
+  score : Float
+deriving Inhabited
+
+/-- Solve every legal card in the given worlds, the best first. -/
+def valueMoves (v : PlayView) (worlds : Array World) (tasks : Nat := 16) :
+    Array MoveValue := Id.run do
+  let moves := v.legalMoves.toArray
+  if worlds.isEmpty then return #[]
+  let chunk := (worlds.size + tasks - 1) / max 1 tasks
+  let parts := (Array.range (max 1 tasks)).filterMap fun t =>
+    let part := worlds.extract (t * chunk) ((t + 1) * chunk)
+    if part.isEmpty then none
+    else some <| Task.spawn fun _ => evalWorlds v moves part
+  let rows := parts.flatMap Task.get
+  let sign : Float := if v.seat == v.declarer then 1.0 else -1.0
+  let n := rows.size.toFloat
+  let values := (Array.range moves.size).map fun i =>
+    let scores := rows.map fun row => sign * row[i]!
+    { card := moves[i]!, win := (scores.filter (· > 0.0)).size.toFloat / n
+      score := scores.foldl (· + ·) 0.0 / n : MoveValue }
+  return values.qsort fun a b => a.score > b.score || (a.score == b.score && a.win > b.win)
+
 end Skat.AI

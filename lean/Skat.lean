@@ -19,4 +19,5 @@ import Skat.AI.Spec
 import Skat.AI.Features
 import Skat.AI.Network
 import Skat.AI.Value
+import Skat.AI.Joint
 import Skat.Web
