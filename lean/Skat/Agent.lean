@@ -21,6 +21,19 @@ structure AuctionView where
   passed : Vector Bool 3 := #v[false, false, false]
 deriving Inhabited
 
+/-- Public events of a deal, as every seat sees them. -/
+inductive Event where
+  /-- `bidder` bids `value` to `listener`, or passes (`none`). -/
+  | bid (bidder listener : Seat) (value : Option Nat)
+  /-- `listener` holds (or passes on) the last bid of `bidder`. -/
+  | hold (bidder listener : Seat) (held : Bool)
+  /-- All seats passed; the deal is not played. -/
+  | passedIn
+  /-- `declarer` announced `contract`. -/
+  | declared (declarer : Seat) (contract : Contract)
+  /-- `seat` played `card`. -/
+  | played (seat : Seat) (card : Card)
+
 structure Agent where
   name : String
   /-- A new deal starts; the seat and its ten cards. -/
@@ -41,6 +54,8 @@ structure Agent where
   declare : AuctionView → Nat → Bool → IO Contract
   /-- Choose a card to play. -/
   play : PlayView → IO Card
+  /-- Something happened at the table. -/
+  observe : Event → IO Unit := fun _ => pure ()
   /-- The game is over. -/
   finish : GameResult → IO Unit := fun _ => pure ()
 

@@ -38,6 +38,9 @@ private def say (log : Log) (msg : String) : IO Unit :=
   | some f => f msg
   | none => pure ()
 
+private def tell (agents : Vector Agent 3) (e : Event) : IO Unit :=
+  for k in [0:3] do agents[seatOf k].observe e
+
 /-- The smallest valid bid of at least `v` (the highest bid if `v` is above all). -/
 def validBid (v : Nat) : Nat := (nextBid (v - 1)).getD (bidValues.back?.getD 264)
 
@@ -53,16 +56,20 @@ private partial def duel (agents : Vector Agent 3) (hands : Vector CardSet 3) (l
   if let some said ← agents[bidder].bid (view bidder) next then
     let next := validBid (max said next)
     say log s!"{bidder.name} bids {next}"
+    tell agents (.bid bidder listener (some next))
     let history := history.set bidder next
     let view (s : Seat) : AuctionView := { seat := s, hand := hands[s], history, passed }
     if ← agents[listener].hold (view listener) next then
       say log s!"{listener.name} holds {next}"
+      tell agents (.hold bidder listener true)
       duel agents hands log bidder listener next (history.set listener next) passed
     else
       say log s!"{listener.name} passes"
+      tell agents (.hold bidder listener false)
       return (bidder, next, history, passed.set listener true)
   else
     say log s!"{bidder.name} passes"
+    tell agents (.bid bidder listener none)
     return (listener, value, history, passed.set bidder true)
 
 /-- Run the auction. Returns the declarer and the bid, or `none` if all pass. -/
@@ -76,8 +83,11 @@ def auction (agents : Vector Agent 3) (hands : Vector CardSet 3) (log : Log) :
   if let some said ← agents[0].bid { seat := 0, hand := hands[0], history, passed } 18 then
     let v := validBid (max said 18)
     say log s!"{Seat.name 0} bids {v}"
+    tell agents (.bid 0 0 (some v))
     return (some (0, v), history.set 0 v)
   say log "all players pass"
+  tell agents (.bid 0 0 none)
+  tell agents .passedIn
   return (none, history)
 
 /-- Two cards to put away when an agent's answer is invalid: the lowest non-trump cards. -/
@@ -110,6 +120,7 @@ def playDeal (agents : Vector Agent 3) (deal : Deal) (log : Log := none) : IO De
   let contract ← agent.declare { view with hand := hands[declarer] } bid handGame
   let contract := Contract.normalize { contract with hand := handGame }
   say log s!"{declarer.name} plays {contract} (bid {bid})"
+  tell agents (.declared declarer contract)
   -- a null game below the bid cannot be played (ISkO 3.4.4)
   if contract.kind == .null && contract.baseValue < bid then
     let result := invalidNullResult contract declarer bid (deal.hands[declarer] ∪ deal.skat)
@@ -134,6 +145,7 @@ def playDeal (agents : Vector Agent 3) (deal : Deal) (log : Log := none) : IO De
       IO.eprintln s!"{agents[seat].name} played illegal card {c}; using {legal.min}"
       pure legal.min
     say log s!"{seat.name} plays {c}"
+    tell agents (.played seat c)
     let before := state.tricks.size
     state := state.play c
     if state.tricks.size > before then

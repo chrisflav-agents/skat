@@ -15,6 +15,10 @@ structure Options where
   agentB : String := "simple"
   out : Option String := none
   verbose : Bool := false
+  seedSet : Bool := false
+  humans : String := "0"
+  bot : String := "engine"
+  delay : Nat := 1000
 deriving Inhabited
 
 def usage : String :=
@@ -24,6 +28,8 @@ commands:
   play     play against two engine players in the terminal
   watch    watch three engine players
   arena    duplicate match between two agent types
+  table    play one deal for the haskweb web client over stdin and stdout
+           (see Skat/Web.lean)
 
 options:
   --deals N      number of deals (default 20)
@@ -35,6 +41,9 @@ options:
   --a SPEC       arena agent A (default engine), see below
   --b SPEC       arena agent B (default simple)
   --out FILE     append the arena result as a tab separated line to FILE
+  --humans LIST  table seats of web players, e.g. 0,2 (default 0)
+  --bot SPEC     table agent in the other seats (default engine)
+  --delay MS     least time a table agent takes per decision (default 1000)
   --verbose      print the engine's evaluations
 
 agent specs: simple, random, or engine with optional settings, e.g.
@@ -51,7 +60,7 @@ def parseOptions : List String → Options → Except String Options
       | none => .error s!"{flag} expects a number"
     let o ← match flag with
       | "--deals" => do pure { o with deals := ← num }
-      | "--seed" => do pure { o with seed := ← num }
+      | "--seed" => do pure { o with seed := ← num, seedSet := true }
       | "--seat" => do pure { o with seat := (← num) % 3 }
       | "--worlds" => do pure { o with worlds := ← num }
       | "--samples" => do pure { o with samples := ← num }
@@ -59,6 +68,9 @@ def parseOptions : List String → Options → Except String Options
       | "--a" => pure { o with agentA := value }
       | "--b" => pure { o with agentB := value }
       | "--out" => pure { o with out := some value }
+      | "--humans" => pure { o with humans := value }
+      | "--bot" => pure { o with bot := value }
+      | "--delay" => do pure { o with delay := ← num }
       | _ => .error s!"unknown option {flag}"
     parseOptions rest o
   | [flag], _ => .error s!"unknown or incomplete option {flag}"
@@ -127,6 +139,14 @@ def arena (o : Options) : IO Unit := do
       toString o.worlds, toString o.samples, toString (ArenaReport.mean report.diffs),
       toString (ArenaReport.stdError report.diffs)])
 
+def table (o : Options) : IO Unit := do
+  let humans := ((o.humans.splitOn ",").filterMap String.toNat?).filter (· < 3) |>.map seatOf
+  let bot ← IO.ofExcept (factory { o with parallel := 1 } o.bot)
+  let clock ← IO.monoNanosNow
+  let seed := if o.seedSet then o.seed else clock % 1000000007
+  let (deal, _) := Deal.random (Rng.ofSeed seed)
+  Web.runTable humans.toArray bot deal seed o.delay
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | cmd :: rest =>
@@ -140,6 +160,7 @@ def main (args : List String) : IO UInt32 := do
       | "play" => play o
       | "watch" => watch o
       | "arena" => arena o
+      | "table" => table o
       | _ =>
         IO.eprintln usage
         return 1
