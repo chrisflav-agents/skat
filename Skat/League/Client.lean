@@ -1,6 +1,7 @@
 import Std.Sync.Mutex
 import Std.Internal.UV.Timer
 import Skat.Protocol
+import Skat.League.Sandbox
 
 /-!
 # Talking to a submission
@@ -28,6 +29,12 @@ Every answer is timed (wall clock from writing the request to reading the
 answer), and the peak resident memory (`VmHWM` on Linux) of the process and
 its children is sampled before the process stops. The counters of all
 processes of one submission are kept together in `Stats`.
+
+A `Command` with a `container` runs the program in a container instead
+(`Skat.League.Sandbox`): the child process is `docker run -i`, stopping it is
+`docker kill` of the container, the peak memory is the container's, and a
+container that was killed for running out of memory is noted (`Stats.oomKills`)
+and in the reason of the failure.
 -/
 
 namespace Skat.League
@@ -78,6 +85,8 @@ structure Command where
   run : String
   /-- Working directory. -/
   dir : System.FilePath
+  /-- Run in a container of this image instead of a local process. -/
+  container : Option Container := none
 deriving Inhabited
 
 structure Limits where
@@ -104,6 +113,10 @@ private structure Proc where
   signal : Bool → IO Unit
   tryWait : IO (Option UInt32)
   wait : IO UInt32
+  /-- Peak resident memory (kB) so far. -/
+  peakKb : IO Nat
+  /-- Clean up after the process ended; whether it was killed for running out of memory. -/
+  cleanup : IO Bool
 
 /-- Peak resident memory (kB) of a process and its direct children, if known. -/
 def peakMemoryKb (pid : UInt32) : IO Nat := do
@@ -214,11 +227,14 @@ structure Stats where
   /-- Every failed request: type and reason. -/
   failures : IO.Ref (Array (String × String))
   peakKb : IO.Ref Nat
+  /-- Processes killed for running out of memory. -/
+  oomKills : IO.Ref Nat
   transcript : Option IO.FS.Handle
   transcriptLock : Std.Mutex Unit
 
 def Stats.new (transcript : Option System.FilePath := none) : IO Stats := do
   return { times := ← IO.mkRef #[], failures := ← IO.mkRef #[], peakKb := ← IO.mkRef 0
+           oomKills := ← IO.mkRef 0
            transcript := ← transcript.mapM fun f => IO.FS.Handle.mk f .write
            transcriptLock := ← Std.Mutex.new () }
 
@@ -257,10 +273,10 @@ private def log (c : Client) (dir : String) (req : String) (line : String) : IO 
 /--
 Stop a process for good: `SIGTERM` to its group, a short grace period, then
 `SIGKILL` to the group, to its descendants and to every process with its
-marker, and reap it.
+marker, and reap it. Returns whether it was killed for running out of memory.
 -/
-private def terminate (c : Client) (p : Proc) : IO Unit := do
-  let kb ← peakMemoryKb p.pid
+private def terminate (c : Client) (p : Proc) : IO Bool := do
+  let kb ← p.peakKb
   c.peakKb.modify (max · kb)
   let kids ← descendants p.pid
   if (← p.tryWait).isNone then
@@ -269,21 +285,55 @@ private def terminate (c : Client) (p : Proc) : IO Unit := do
   try p.signal true catch _ => pure ()
   killProcesses (kids ++ (← markedProcesses p.marker))
   let _ ← try p.wait catch _ => pure 0
+  let oom ← try p.cleanup catch _ => pure false
+  if oom then c.stats.oomKills.modify (· + 1)
+  return oom
 
-private def stop (c : Client) : IO Unit := do
-  if let some p ← c.proc.get then
-    c.proc.set none
-    c.terminate p
+/-- Stop the running process, if any; whether it had been killed for running out of memory. -/
+private def stop (c : Client) : IO Bool := do
+  let some p ← c.proc.get | return false
+  c.proc.set none
+  c.terminate p
+
+/-- A failure, with the reason for an out-of-memory kill. -/
+private def stopWith (c : Client) (e : String) : IO (Except String Json) := do
+  if ← c.stop then
+    let mb := (c.cmd.container.map (·.config.memoryMb)).getD 0
+    return .error s!"{e} (killed: out of memory, limit {mb} MiB)"
+  return .error e
+
+/-- Start the program in a container: `docker run -i`, stopped with `docker kill`. -/
+private def spawnContainer (c : Client) (ct : Container) (marker : String) : IO Proc := do
+  let name := s!"skat-league-{marker}"
+  let tmp := (← IO.getEnv "TMPDIR").getD "/tmp"
+  let cidfile : System.FilePath := tmp / s!"{name}.cid"
+  let cfg := ct.config
+  let child ← IO.Process.spawn
+    { cmd := cfg.runtime, args := runArgs ct name cidfile.toString marker c.cmd.run, setsid := true
+      stdin := .piped, stdout := .piped, stderr := if c.limits.stderr then .inherit else .null }
+  let (stdin, child) ← child.takeStdin
+  let signal (force : Bool) : IO Unit := do
+    let _ ← runtimeOutput cfg #["kill", "--signal", if force then "KILL" else "TERM", name]
+    if force then try child.kill (force := true) catch _ => pure ()
+  let cleanup : IO Bool := do
+    let oom ← runtimeOutput cfg #["inspect", "--format", "{{.State.OOMKilled}}", name]
+    let _ ← runtimeOutput cfg #["rm", "-f", name]
+    try IO.FS.removeFile cidfile catch _ => pure ()
+    return oom.any (·.trimAscii.toString == "true")
+  return { stdin, stdout := child.stdout, pid := child.pid, marker, signal
+           tryWait := child.tryWait, wait := child.wait, peakKb := containerPeakKb cidfile, cleanup }
 
 private def spawn (c : Client) : IO Proc := do
   let marker ← randomId
+  if let some ct := c.cmd.container then return ← c.spawnContainer ct marker
   let child ← IO.Process.spawn
     { cmd := "sh", args := #["-c", c.cmd.run], cwd := c.cmd.dir, setsid := true
       env := #[(markerVar, some marker)]
       stdin := .piped, stdout := .piped, stderr := if c.limits.stderr then .inherit else .null }
   let (stdin, child) ← child.takeStdin
   return { stdin, stdout := child.stdout, pid := child.pid, marker
-           signal := fun force => child.kill force, tryWait := child.tryWait, wait := child.wait }
+           signal := fun force => child.kill force, tryWait := child.tryWait, wait := child.wait
+           peakKb := peakMemoryKb child.pid, cleanup := pure false }
 
 /--
 Write a line and read the answer line, giving up after `ms` milliseconds (the
@@ -336,7 +386,9 @@ private def ensure (c : Client) : IO (Except String Proc) := do
   c.proc.set (some p)
   match ← c.handshake p with
   | .error e =>
-    c.stop
+    let e := match ← c.stopWith e with
+      | .error e => e
+      | .ok _ => e
     if (← c.hello.get).isNone then c.broken.set (some e)
     return .error e
   | .ok h =>
@@ -362,7 +414,8 @@ def notify (c : Client) (j : Json) : IO Unit := c.lock.atomically do
   let res ← bounded c.limits.requestMs do
     p.stdin.putStrLn line
     p.stdin.flush
-  unless res matches some (.ok ()) do c.stop
+  unless res matches some (.ok ()) do
+    let _ ← c.stop
 
 /--
 Send a request (`type` plus `fields`) and return the answer object. Timeouts, a
@@ -380,19 +433,13 @@ def request (c : Client) (ty : String) (fields : List (String × Json)) : IO (Ex
         let id ← c.nextId.modifyGet fun n => (n, n + 1)
         let line := (Json.mkObj ([("type", Json.str ty), ("id", Lean.toJson id)] ++ fields)).compress
         match ← c.exchange p ty line c.limits.requestMs with
-        | .error e =>
-          c.stop
-          pure (.error e)
+        | .error e => c.stopWith e
         | .ok (answer, ns) =>
           c.times.modify (·.push (ty, ns))
           match Json.parse answer with
-          | .error _ =>
-            c.stop
-            pure (.error "the answer is not JSON")
+          | .error _ => c.stopWith "the answer is not JSON"
           | .ok j =>
-            if nat? j "id" != some id then
-              c.stop
-              pure (.error s!"the answer has not id {id}")
+            if nat? j "id" != some id then c.stopWith s!"the answer has not id {id}"
             else if let some e := str? j "error" then pure (.error s!"error: {e}")
             else pure (.ok j)
     if let .error e := res then c.failures.modify (·.push (ty, e))
@@ -407,7 +454,7 @@ def close (c : Client) : IO Bool := c.lock.atomically do
   c.closed.set true
   let some p ← c.proc.get | return true
   c.proc.set none
-  let kb ← peakMemoryKb p.pid
+  let kb ← p.peakKb
   c.peakKb.modify (max · kb)
   c.log "to" "bye" "{\"type\":\"bye\"}"
   let start ← IO.monoMsNow
@@ -416,7 +463,7 @@ def close (c : Client) : IO Bool := c.lock.atomically do
     p.stdin.flush
   let left := 2000 - min 2000 ((← IO.monoMsNow) - start)
   let exited := (← bounded left p.wait) matches some (.ok _)
-  c.terminate p
+  let _ ← c.terminate p
   return exited
 
 end Client

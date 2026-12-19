@@ -16,7 +16,20 @@ structure Options where
   cache : String := ".league"
   transcripts : Option String := none
   transcript : Option String := none
+  /-- `docker` or `none`; by default `docker` for registry entries and `none` for `--path`. -/
+  sandbox : Option String := none
+  sandboxCfg : SandboxConfig := {}
+  /-- Registry to compare with (`changed`). -/
+  base : Option String := none
+  /-- Commit of this repository the run belongs to (default: `git rev-parse HEAD`). -/
+  commit : Option String := none
 deriving Inhabited
+
+/-- Are the submissions run in containers? -/
+def Options.sandboxed (o : Options) : Bool :=
+  match o.sandbox with
+  | some s => s == "docker"
+  | none => o.paths.isEmpty
 
 def usage : String :=
   "usage: skat-league <command> [options]
@@ -26,11 +39,13 @@ commands:
   conformance   run the conformance suite against one submission (--path DIR or --only NAME)
   list          list the registry
   fetch         check out the registry entries at their pinned commits
+  changed       list the registry entries that are new or changed against --base FILE
 
-WARNING: run and conformance execute arbitrary code: the build and run commands of
-the submissions, including registry entries from other people's repositories;
-fetch (and run) check those repositories out. Nothing is sandboxed, and network and
-memory limits are not enforced: use a disposable VM or container without credentials.
+Registry entries are built and run in containers (--sandbox docker, the default
+without --path): no network, fixed CPU, memory and process limits, a read-only
+filesystem with a private /tmp per process, no capabilities, a non-root user.
+WARNING: with --path the default is --sandbox none: the build and run commands
+run as local processes without any of these limits. Use it for your own code only.
 
 options:
   --registry FILE    registry (default submissions.toml)
@@ -50,7 +65,15 @@ options:
   --cache DIR        checkouts of registry entries (default .league)
   --transcripts DIR  record every message of every submission (run)
   --transcript FILE  record every message (conformance)
-  --quiet            discard the submissions' stderr"
+  --quiet            discard the submissions' stderr
+  --sandbox S        docker or none (default: docker for registry entries, none with --path)
+  --docker CMD       container runtime with Docker's command line (default docker)
+  --cpus N           CPUs per container (default 1)
+  --memory-mb N      memory per container in MiB (default 2048)
+  --pids N           processes per container (default 256)
+  --build-timeout S  time limit per build in seconds (default 1800)
+  --base FILE        registry to compare with (changed)
+  --commit SHA       commit of this repository recorded in the results"
 
 def splitList (s : String) : Array String :=
   ((s.splitOn ",").map (·.trimAscii.toString) |>.filter (· ≠ "")).toArray
@@ -80,6 +103,16 @@ def parseOptions : List String → Options → Except String Options
       | "--cache" => pure { o with cache := value }
       | "--transcripts" => pure { o with transcripts := some value }
       | "--transcript" => pure { o with transcript := some value }
+      | "--sandbox" =>
+        if value == "docker" || value == "none" then pure { o with sandbox := some value }
+        else .error "--sandbox expects docker or none"
+      | "--docker" => pure { o with sandboxCfg.runtime := value }
+      | "--cpus" => pure { o with sandboxCfg.cpus := value }
+      | "--memory-mb" => do pure { o with sandboxCfg.memoryMb := ← num }
+      | "--pids" => do pure { o with sandboxCfg.pids := ← num }
+      | "--build-timeout" => do pure { o with sandboxCfg.buildTimeoutS := ← num }
+      | "--base" => pure { o with base := some value }
+      | "--commit" => pure { o with commit := some value }
       | _ => .error s!"unknown option {flag}"
     parseOptions rest o
   | [flag], _ => .error s!"unknown or incomplete option {flag}"
@@ -147,7 +180,8 @@ def markdown (res : Json) (cfg : Config) : String := Id.run do
   let mut out := s!"Seed {cfg.seed}; game patterns {", ".intercalate cfg.games.toList}; " ++
     s!"{cfg.positions} open positions per pattern; {cfg.deals} deals per match.\n"
   out := out ++ "\n### Submissions\n\n" ++ table
-    ["Submission", "Language", "Capabilities", "Games", "Lines", "gzip bytes", "Peak memory (MB)", "Failures"]
+    ["Submission", "Language", "Capabilities", "Games", "Lines", "gzip bytes", "Peak memory (MB)",
+     "OOM kills", "Failures"]
     (subs.map fun s =>
       [fmt (get s ["name"]), fmt (get s ["language"]),
        ", ".intercalate ((match get s ["capabilities"] with | .arr xs => xs.toList.map fmt | _ => [])),
@@ -156,6 +190,7 @@ def markdown (res : Json) (cfg : Config) : String := Id.run do
        (match get s ["peak_memory_kb"] with
         | .num n => toString ((n.toFloat / 1024.0).round.toUInt64)
         | _ => "–"),
+       fmt (get s ["oom_kills"]),
        match get s ["error"] with
        | .str e => s!"did not run: {(e.replace "|" "/").replace "\n" " "}"
        | _ => fmt (get s ["failures"])])
@@ -201,25 +236,38 @@ def markdown (res : Json) (cfg : Config) : String := Id.run do
 
 /-! ## Commands -/
 
-def runOne (o : Options) (t : Target) (graded : IO (Array Graded)) : IO Json := do
-  let m ← loadManifest t.dir
-  IO.eprintln s!"== {m.name} ({t.dir})"
+/--
+Build a submission (in a container image with `--sandbox docker`, else with its
+`build` command) and return how to start it.
+-/
+def prepare (o : Options) (m : Manifest) (t : Target) : IO Command := do
+  if o.sandboxed then
+    if o.build then IO.eprintln s!"  build: image {imageTag m.name}"
+    let ct ← buildContainer o.sandboxCfg m t.dir t.isLocal o.build
+    return { run := m.run, dir := t.dir, container := some ct }
   if o.build then
     if let some b := m.build then
       IO.eprintln s!"  build: {b}"
-      shell b t.dir
+      runTimed "sh" #["-c", b] t.dir o.sandboxCfg.buildTimeoutS
+  return { run := m.run, dir := t.dir }
+
+def runOne (o : Options) (t : Target) (graded : IO (Array Graded)) : IO Json := do
+  let m ← loadManifest t.dir
+  IO.eprintln s!"== {m.name} ({t.dir})"
+  let t0 ← IO.monoMsNow
+  let cmd ← prepare o m t
+  let buildMs := (← IO.monoMsNow) - t0
   let code ← codeSize t.dir m.code t.isLocal
   let transcript := o.transcripts.map fun d => System.FilePath.mk d / s!"{m.name}.jsonl"
   if let some d := o.transcripts then IO.FS.createDirAll d
   let stats ← Stats.new transcript
-  let cmd : Command := { run := m.run, dir := t.dir }
   -- the first process answers the handshake and the open league; the match leagues start a
   -- fresh process for every seat of every game
   let (c, hello) ← Client.start "main" cmd o.cfg.limits stats
   let sub ← Submission.new cmd o.cfg.limits stats
   let base : List (String × Json) :=
     [("name", Json.str m.name), ("author", Json.str m.author), ("language", Json.str m.language),
-     ("source", t.source),
+     ("source", t.source), ("build_seconds", Lean.toJson (buildMs / 1000)),
      ("code", Json.mkObj [("files", Lean.toJson code.files), ("lines", Lean.toJson code.lines),
        ("gzip_bytes", Lean.toJson code.gzipBytes)])]
   match hello with
@@ -247,8 +295,22 @@ def runOne (o : Options) (t : Target) (graded : IO (Array Graded)) : IO Json := 
     return Json.mkObj (base ++
       [("capabilities", Lean.toJson hello.capabilities), ("games", Lean.toJson hello.games),
        ("peak_memory_kb", Lean.toJson (← stats.peakKb.get)),
+       ("oom_kills", Lean.toJson (← stats.oomKills.get)),
        ("failures", Lean.toJson (← stats.failures.get).size),
        ("leagues", Json.mkObj inOrder)])
+
+/-- The current time in UTC, `YYYY-MM-DDTHH:MM:SSZ`. -/
+def utcNow : IO String := do
+  let out ← IO.Process.output { cmd := "date", args := #["-u", "+%Y-%m-%dT%H:%M:%SZ"] }
+  return out.stdout.trimAscii.toString
+
+/-- The commit of this repository: `--commit`, else `git rev-parse HEAD`, else empty. -/
+def commitOf (o : Options) : IO String := do
+  if let some c := o.commit then return c
+  try
+    let out ← IO.Process.output { cmd := "git", args := #["rev-parse", "HEAD"], stdin := .null }
+    return if out.exitCode == 0 then out.stdout.trimAscii.toString else ""
+  catch _ => return ""
 
 def runCmd (o : Options) : IO UInt32 := do
   let ts ← targets o
@@ -274,10 +336,19 @@ def runCmd (o : Options) : IO UInt32 := do
       | some e => failed e
       | none => try runOne o t graded catch e => failed (toString e)
     subs := subs.push r
+  let sc := o.sandboxCfg
+  let sandbox := if o.sandboxed then
+      Json.mkObj [("runtime", Json.str "docker"), ("cpus", Json.str sc.cpus),
+        ("memory_mb", Lean.toJson sc.memoryMb), ("pids", Lean.toJson sc.pids),
+        ("tmpfs_mb", Lean.toJson sc.tmpfsMb), ("build_timeout_s", Lean.toJson sc.buildTimeoutS),
+        ("network", Json.str "none")]
+    else Json.mkObj [("runtime", Json.str "none")]
   let res := Json.mkObj [("protocol", Lean.toJson version), ("lean", Json.str Lean.versionString),
+    ("date", Json.str (← utcNow)), ("commit", Json.str (← commitOf o)),
     ("config", Json.mkObj [("leagues", Lean.toJson o.cfg.leagues), ("games", Lean.toJson o.cfg.games),
       ("positions", Lean.toJson o.cfg.positions), ("deals", Lean.toJson o.cfg.deals),
-      ("seed", Lean.toJson o.cfg.seed), ("timeout_ms", Lean.toJson o.cfg.limits.requestMs)]),
+      ("seed", Lean.toJson o.cfg.seed), ("timeout_ms", Lean.toJson o.cfg.limits.requestMs),
+      ("hello_timeout_ms", Lean.toJson o.cfg.limits.helloMs), ("sandbox", sandbox)]),
     ("submissions", Json.arr subs)]
   if let some f := o.json then IO.FS.writeFile f (res.pretty ++ "\n")
   let md := markdown res o.cfg
@@ -289,11 +360,10 @@ def conformanceCmd (o : Options) : IO UInt32 := do
   let ts ← targets o
   let some t := ts[0]? | throw (IO.userError "conformance needs --path DIR or --only NAME")
   if ts.size > 1 then throw (IO.userError "conformance runs one submission at a time")
-  let m ← loadManifest t.dir
-  if o.build then
-    if let some b := m.build then shell b t.dir
   if let some e := t.error then throw (IO.userError e)
-  let ok ← conformance { run := m.run, dir := t.dir } o.cfg.limits (some m) o.transcript
+  let m ← loadManifest t.dir
+  let cmd ← prepare o m t
+  let ok ← conformance cmd o.cfg.limits (some m) o.transcript
   return if ok then 0 else 1
 
 def main (args : List String) : IO UInt32 := do
@@ -309,6 +379,16 @@ def main (args : List String) : IO UInt32 := do
   match cmd with
   | "run" => runCmd o
   | "conformance" => conformanceCmd o
+  | "changed" =>
+    let some base := o.base | throw (IO.userError "changed needs --base FILE")
+    let read (f : String) : IO (Array Entry) := do
+      match parseRegistry (← IO.FS.readFile f) with
+      | .ok es => pure es
+      | .error e => throw (IO.userError s!"{f}: {e}")
+    -- a missing base registry: everything is new
+    let old ← if ← System.FilePath.pathExists base then read base else pure #[]
+    for e in changedEntries old (← read o.registry) do IO.println e.name
+    return 0
   | "list" | "fetch" =>
     let entries ← match parseRegistry (← IO.FS.readFile o.registry) with
       | .ok es => pure es

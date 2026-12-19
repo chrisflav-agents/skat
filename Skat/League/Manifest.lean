@@ -15,6 +15,10 @@ build = "cargo build --release"
 run = "target/release/my-engine"
 ```
 
+and optionally `code` (what counts for the code size) and, for the sandbox,
+`image` (a base image of the allow-list), `dockerfile` and `context` (see
+`Skat.League.Sandbox`).
+
 The registry `submissions.toml` lists the entries of the leaderboard, either
 remote repositories pinned to a commit or directories of this repository:
 
@@ -202,6 +206,12 @@ structure Manifest where
   run : String
   /-- Files and directories counted for the code size (default: the whole directory). -/
   code : Array String
+  /-- Base image of the sandbox from the harness's allow-list (default: guessed from `language`). -/
+  image : Option String := none
+  /-- A Dockerfile of the submission's own, relative to its directory, instead of `image`. -/
+  dockerfile : Option String := none
+  /-- Build context of the image, relative to the submission directory (default `.`). -/
+  context : String := "."
 deriving Inhabited
 
 def Manifest.parse (text : String) : Except String Manifest := do
@@ -222,7 +232,9 @@ def Manifest.parse (text : String) : Except String Manifest := do
   checkName "skat-submission.toml" name
   return { name, author := ← req "author", language := ← req "language"
            protocol, capabilities := ← reqs "capabilities", games := ← reqs "games"
-           build := t.str? "build", run := ← req "run", code := (t.strs? "code").getD #["."] }
+           build := t.str? "build", run := ← req "run", code := (t.strs? "code").getD #["."]
+           image := t.str? "image", dockerfile := t.str? "dockerfile"
+           context := (t.str? "context").getD "." }
 
 def manifestFile : String := "skat-submission.toml"
 
@@ -273,15 +285,17 @@ def parseRegistry (text : String) : Except String (Array Entry) := do
     | _, _, _ => throw s!"{name}: give either path, or repo and rev"
   return out
 
-/-! ## Fetching and building -/
+/-- Same source? -/
+def Source.same : Source → Source → Bool
+  | .path a, .path b => a == b
+  | .repo u r, .repo u' r' => u == u' && r == r'
+  | _, _ => false
 
-/-- Run a shell command in a directory, failing on a non-zero exit code. -/
-def shell (cmd : String) (dir : System.FilePath) (quiet : Bool := false) : IO Unit := do
-  let out : IO.Process.Stdio := if quiet then .null else .inherit
-  let child ← IO.Process.spawn
-    { cmd := "sh", args := #["-c", cmd], cwd := dir, stdout := out, stderr := out }
-  let code ← child.wait
-  if code != 0 then throw (IO.userError s!"`{cmd}` in {dir} failed with exit code {code}")
+/-- The entries of `new` that are not in `old` or have another source there (added or bumped). -/
+def changedEntries (old new : Array Entry) : Array Entry :=
+  new.filter fun e => !old.any fun o => o.name == e.name && o.source.same e.source
+
+/-! ## Fetching and building -/
 
 /-- Run git without a terminal prompt and with empty stdin, so that it never waits for input. -/
 private def git (args : Array String) (dir : System.FilePath) : IO Unit := do
