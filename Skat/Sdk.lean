@@ -10,7 +10,7 @@ submission protocol (`docs/protocol.md`) on stdin and stdout:
 ```
 def main : IO Unit := Skat.Sdk.serve
   { name := "my-engine", capabilities := #["bidding", "play"]
-    agent := some fun seat => myAgent seat }
+    agent := some fun seat seed => myAgent seat seed }
 ```
 
 Every (table, seat) pair the harness opens gets a fresh agent from `agent`; the
@@ -32,8 +32,8 @@ structure Submission where
   games : Array String := #["suit", "grand", "null"]
   /-- The exact answer of a position (see `Protocol.solveValue`) and optionally an optimal card. -/
   solve : Option (Solver.Position → IO (Nat × Option Card)) := none
-  /-- A fresh agent for a seat at a new table. -/
-  agent : Option (Seat → IO Agent) := none
+  /-- A fresh agent for a seat at a new table, given the seed of the table's `start`. -/
+  agent : Option (Seat → Nat → IO Agent) := none
 
 /-- The reference open-hand solver (`Skat.Solver`): the exact value, no card. -/
 def referenceSolve (p : Solver.Position) : IO (Nat × Option Card) :=
@@ -76,10 +76,10 @@ partial def serve (s : Submission) : IO Unit := do
   let stdin ← IO.getStdin
   let stdout ← IO.getStdout
   let tables ← IO.mkRef (∅ : Std.HashMap (String × Nat) Agent)
-  let agentFor (table : String) (seat : Seat) : IO (Option Agent) := do
+  let agentFor (table : String) (seat : Seat) (seed : Nat := 0) : IO (Option Agent) := do
     if let some a := (← tables.get)[(table, seat.val)]? then return some a
     let some mk := s.agent | return none
-    let a ← mk seat
+    let a ← mk seat seed
     tables.modify (·.insert (table, seat.val) a)
     return some a
   let rec loop : IO Unit := do
@@ -114,7 +114,7 @@ partial def serve (s : Submission) : IO Unit := do
         match ty with
         | "start" =>
           tables.modify (·.erase (table, seat.val))
-          if let (some a, some hand) := (← agentFor table seat, cards? j "hand") then
+          if let (some a, some hand) := (← agentFor table seat ((nat? j "seed").getD 0), cards? j "hand") then
             a.newDeal seat hand
         | "event" =>
           if let (some a, some e) := (← agentFor table seat, event? j) then a.observe e

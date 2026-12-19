@@ -6,4 +6,4 @@ def main : IO Unit :=
   Skat.Sdk.serve
     { name := "house", author := "Christian Merten", capabilities := #["bidding", "play"]
       games := #["suit", "grand", "null"]
-      agent := some fun seat => Skat.AI.houseAgent seat.val }
+      agent := some fun _ seed => Skat.AI.houseAgent seed }

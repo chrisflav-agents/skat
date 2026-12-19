@@ -192,7 +192,7 @@ def runMatch (c : Client) (hello : Hello) (cfg : Config) (league : String) : IO 
   let mkSub : AgentFactory := fun seed => do
     let house ← houseAgent seed
     let t ← counter.modifyGet fun n => (n, n + 1)
-    remoteAgent c hello tally s!"{league}-{t}" house bidding play
+    remoteAgent c hello tally s!"{league}-{t}" seed house bidding play
   let before := (← c.times.get).size
   let progress (name : String) (done : Nat) (r : ArenaReport) : IO Unit :=
     IO.eprintln s!"  {league} {name}: {done} deals, diff {round2 (ArenaReport.mean r.diffs)}"
