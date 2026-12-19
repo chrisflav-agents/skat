@@ -25,9 +25,12 @@ structure Tally where
 def Tally.new : IO Tally := do
   return { invalid := ← IO.mkRef #[], delegated := ← IO.mkRef 0 }
 
-/-- A seat at table `table` played by the submission behind `c`. -/
-def remoteAgent (c : Client) (hello : Hello) (tally : Tally) (table : String) (house : Agent)
-    (bidding play : Bool) : IO Agent := do
+/--
+A seat at table `table` played by the submission behind `c`; `seed` is passed on in `start`
+(the house agent of the seat is usually made with the same seed).
+-/
+def remoteAgent (c : Client) (hello : Hello) (tally : Tally) (table : String) (seed : Nat)
+    (house : Agent) (bidding play : Bool) : IO Agent := do
   let seatRef ← IO.mkRef (0 : Seat)
   let ended ← IO.mkRef false
   let base (seat : Seat) : List (String × Json) :=
@@ -57,7 +60,7 @@ def remoteAgent (c : Client) (hello : Hello) (tally : Tally) (table : String) (h
     newDeal := fun seat hand => do
       seatRef.set seat
       ended.set false
-      send seat "start" [("hand", cardsJson hand)]
+      send seat "start" [("hand", cardsJson hand), ("seed", Lean.toJson seed)]
       house.newDeal seat hand
     bid := fun v min => do
       if !bidding then return ← house.bid v min

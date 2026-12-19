@@ -1,4 +1,5 @@
 import Skat
+import Skat.League.Manifest
 
 open Skat Skat.Solver
 
@@ -348,6 +349,97 @@ def testNetworks : TestM Unit := do
   check "calibrated win rate" ((clubs.map fun o => near o.winRate 0.625) == some true)
   check "calibrated weights" ((clubs.map fun o => near o.totalWeight 1.0) == some true)
 
+
+def trickEq (a b : Trick) : Bool := a.leader == b.leader && a.cards == b.cards
+
+open Protocol in
+def testProtocol : TestM Unit := do
+  -- cards
+  let names := Card.all.map cardName
+  check "card names distinct" (names.toList.eraseDups.length == 32)
+  check "card names round trip" (Card.all.all fun c => cardOf? (cardName c) == some c)
+  check "card notation" (cardName (card! "CJ") == "CJ" && cardName (card! "HT") == "H10"
+    && cardName (card! "D7") == "D7")
+  check "strict card notation" ((cardOf? "c10").isNone && (cardOf? "HT").isNone && (cardOf? "C1").isNone)
+  -- game types
+  let games := allGames.map gameName
+  check "29 game types" (games.size == 29 && games.toList.eraseDups.length == 29) s!"{games}"
+  check "game types round trip" (allGames.all fun c => gameOf? (gameName c) == some c.normalize)
+  check "game type names" (gameName { kind := .suit .clubs, hand := true, schneiderAnnounced := true }
+      == "clubs-hand-schneider" && gameName { kind := .grand, hand := true, ouvert := true } == "grand-ouvert"
+    && gameName { kind := .null, hand := true, ouvert := true } == "null-hand-ouvert"
+    && gameName { kind := .suit .diamonds } == "diamonds"
+    && gameName { kind := .grand, schneiderAnnounced := true } == "grand")
+  check "game type parsing" ((gameOf? "grand-hand-schwarz").map (·.schneiderAnnounced) == some true
+    && (gameOf? "Grand").isNone && (gameOf? "null-schneider").isNone)
+  -- patterns
+  let m (p g : String) : Bool := match patternOf? p, gameOf? g with
+    | some p, some g => p.matches g
+    | _, _ => false
+  check "pattern suit" (m "suit" "clubs-hand" && m "suit" "hearts" && !m "suit" "grand")
+  check "pattern plain" (m "null-plain" "null" && !m "null-plain" "null-hand" && m "null" "null-hand-ouvert")
+  check "pattern variants" (m "suit-hand" "hearts-hand" && !m "suit-hand" "hearts"
+    && m "grand-ouvert" "grand-ouvert" && m "spades" "spades-ouvert" && !m "spades" "clubs")
+  check "invalid patterns" ((patternOf? "null-schneider").isNone && (patternOf? "foo").isNone
+    && (patternOf? "grand-hand-ouvert").isNone)
+  -- views, positions and events survive the JSON round trip
+  let mut g := Rng.ofSeed 21
+  for k in [0:30] do
+    let (v, _, g') := randomView g k
+    g := g'
+    let j := Lean.Json.mkObj (playFields v)
+    match playView? (Lean.Json.parse j.compress |>.toOption.getD .null) v.seat with
+    | none => check "play view round trip" false j.compress
+    | some w =>
+      check "play view round trip" (w.hand == v.hand && w.declarer == v.declarer
+        && w.contract == v.contract.normalize && w.bid == v.bid && w.skat == v.skat
+        && w.tricks.size == v.tricks.size && (w.tricks.zip v.tricks).all (fun (a, b) => trickEq a b)
+        && trickEq w.trick v.trick && w.auction == v.auction) j.compress
+  for _ in [0:20] do
+    let (p, g') := randomPosition g 3
+    g := g'
+    let r : SolveRequest := { position := p, skat := ∅ }
+    match solveRequest? (Lean.Json.mkObj (solveFields r)) with
+    | none => check "solve request round trip" false
+    | some q =>
+      let p' := q.position
+      check "solve request round trip" (p'.hands.toArray == p.hands.toArray && p'.leader == p.leader
+        && p'.table == p.table && p'.declarer == p.declarer && p'.declarerPoints == p.declarerPoints
+        && p'.declarerTricks == p.declarerTricks && p'.defenderTricks == p.defenderTricks)
+    let expected := match goalOf p.contract with
+      | .points => bruteForcePoints p
+      | _ => if bruteForceTrick p then 0 else 1
+    check "solve value" (solveValue p == expected) s!"{solveValue p} vs {expected}"
+  let events : List Event := [.bid 1 0 (some 18), .bid 2 1 none, .hold 1 0 true, .passedIn,
+    .declared 0 { kind := .null, ouvert := true } (some (cards! "C7 C8")), .played 2 (card! "SA")]
+  for e in events do
+    let back := event? (Lean.Json.mkObj (eventFields e))
+    check "event round trip" ((back.map fun b => (Lean.Json.mkObj (eventFields b)).compress)
+      == some (Lean.Json.mkObj (eventFields e)).compress)
+
+open Skat.League in
+def testRegistry : TestM Unit := do
+  let manifest := "# comment\nname = \"x\" # trailing\nauthor = \"A # B\"\nlanguage = \"Rust\"\n" ++
+    "protocol = 1\ncapabilities = [\"play\",\n  \"bidding\"]\ngames = [\"suit\"]\nrun = \"./x\"\n"
+  match Manifest.parse manifest with
+  | .error e => check "manifest" false e
+  | .ok m =>
+    check "manifest" (m.name == "x" && m.author == "A # B" && m.capabilities == #["play", "bidding"]
+      && m.build.isNone && m.code == #["."] && m.protocol == 1)
+  check "manifest needs run" (Manifest.parse "name = \"x\"" |>.toOption |>.isNone)
+  let sha := "0123456789abcdef0123456789abcdef01234567"
+  let reg := s!"[[submission]]\nname = \"a\"\nrepo = \"https://github.com/o/r\"\nrev = \"{sha}\"\n\n" ++
+    "[[submission]]\nname = \"b\"\npath = \"examples/b\"\n"
+  match parseRegistry reg with
+  | .error e => check "registry" false e
+  | .ok es =>
+    check "registry" (es.size == 2 && es[0]!.name == "a" && es[1]!.name == "b"
+      && (es[0]!.source matches .repo _ _) && (es[1]!.source matches .path _))
+  let bad (r : String) := (parseRegistry s!"[[submission]]\nname = \"a\"\n{r}").toOption.isNone
+  check "registry needs a full sha" (bad "repo = \"https://github.com/o/r\"\nrev = \"0123abc\"")
+  check "registry needs a GitHub repo" (bad s!"repo = \"https://example.com/o/r\"\nrev = \"{sha}\"")
+  check "registry needs one source" (bad s!"path = \"x\"\nrepo = \"https://github.com/o/r\"\nrev = \"{sha}\"")
+
 def main : IO UInt32 := do
   let ((), t) ← (do
     testRules
@@ -358,6 +450,8 @@ def main : IO UInt32 := do
     testSampler
     testIss
     testFeatures
-    testNetworks).run {}
+    testNetworks
+    testProtocol
+    testRegistry).run {}
   IO.println s!"{t.passed} passed, {t.failed} failed"
   return if t.failed == 0 then 0 else 1

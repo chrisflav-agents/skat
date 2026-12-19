@@ -143,7 +143,7 @@ def markdown (res : Json) (cfg : Config) : String := Id.run do
        ", ".intercalate ((match get s ["games"] with | .arr xs => xs.toList.map fmt | _ => [])),
        fmt (get s ["code", "lines"]), fmt (get s ["code", "gzip_bytes"]),
        (match get s ["peak_memory_kb"] with
-        | .num n => toString (round2 (n.toFloat / 1024.0))
+        | .num n => toString ((n.toFloat / 1024.0).round.toUInt64)
         | _ => "–"),
        fmt (get s ["failures"])])
   let inLeague (l : String) := subs.filter fun s => get s ["leagues", l] != .null

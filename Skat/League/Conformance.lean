@@ -157,7 +157,7 @@ def conformance (cmd : Command) (limits : Limits) (manifest : Option Manifest)
       let agents ← seats fun i => do
         let house ← houseAgent (seed + i)
         let isMine := i == mine || (two && i == (mine + 1) % 3)
-        if isMine then remoteAgent c hello tally table house false true else pure house
+        if isMine then remoteAgent c hello tally table (seed + i) house false true else pure house
       let _ ← playSetup agents s
       tables := tables + 1
     let invalid ← tally.invalid.get
@@ -172,7 +172,7 @@ def conformance (cmd : Command) (limits : Limits) (manifest : Option Manifest)
       g := g'
       let agents ← seats fun i => do
         let house ← houseAgent (seed + i)
-        if i != t then remoteAgent c hello tally s!"conformance-deal-{t}" house true true
+        if i != t then remoteAgent c hello tally s!"conformance-deal-{t}" (seed + i) house true true
         else pure house
       let _ ← playDeal agents deal
     let invalid ← tally.invalid.get
