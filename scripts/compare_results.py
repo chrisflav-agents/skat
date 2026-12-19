@@ -1,15 +1,16 @@
-"""Check that two result files of `skat-league run` agree on everything but time and memory.
+"""Check that two result files of `skat-league run` agree on everything but time, memory and when.
 
 Usage:
   compare_results.py A.json B.json
 
 Runs with the same seed must give the same games and scores, whatever
-`--parallel` is; only the measured times and the peak memory may differ.
+`--parallel` is; only the measured times, the peak memory, the build time and
+the date of the run may differ.
 """
 import json
 import sys
 
-MEASURED = {"time", "time_bidding", "time_play", "peak_memory_kb"}
+MEASURED = {"time", "time_bidding", "time_play", "peak_memory_kb", "build_seconds", "date"}
 
 
 def strip(value):
