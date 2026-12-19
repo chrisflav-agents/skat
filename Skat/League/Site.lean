@@ -91,6 +91,9 @@ def cell (html : String) (v : Option Float := none) : String :=
   | some x => s!"<td data-v=\"{x}\">{html}</td>"
   | none => s!"<td>{html}</td>"
 
+/-- A left-aligned cell of text that may wrap. -/
+def textCell (html : String) : String := s!"<td class=\"text\">{html}</td>"
+
 /-- A sortable table; `rows` are lists of ready `<td>` cells. -/
 def table (header : List String) (rows : Array (List String)) (cls : String := "") : String :=
   let head := String.join (header.map fun h => s!"<th>{esc h}</th>")
@@ -197,7 +200,7 @@ def sourceLink (repoUrl : String) (run s : Json) : Option (String × String) :=
 
 def sourceCell (repoUrl : String) (run s : Json) : String :=
   match sourceLink repoUrl run s with
-  | some (href, text) => cell (link href text) |>.replace "<td>" "<td class=\"text\"><code>" |>.replace "</td>" "</code></td>"
+  | some (href, text) => textCell s!"<code>{link href text}</code>"
   | none => cell "–"
 
 def memMb (s : Json) : Option Float :=
@@ -306,8 +309,7 @@ def submissionsTable (root repoUrl : String) (run : Json) : String :=
       "Peak MB", "OOM kills", "Failures", "Pinned commit"]
     ((submissionsOf run).map fun s =>
       let err := str (get s ["error"])
-      [nameCell root s, cell (esc (str (get s ["author"]))) |>.replace "<td>" "<td class=\"text\">",
-       cell (esc (str (get s ["language"]))) |>.replace "<td>" "<td class=\"text\">",
+      [nameCell root s, textCell (esc (str (get s ["author"]))), textCell (esc (str (get s ["language"]))),
        cell (listText (get s ["capabilities"])), cell (listText (get s ["games"])),
        numCell (get s ["code", "lines"]), numCell (get s ["code", "gzip_bytes"]),
        (match memMb s with | some m => cell (toString m.toUInt64) (some m) | none => cell "–"),
