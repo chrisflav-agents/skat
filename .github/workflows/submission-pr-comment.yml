@@ -2,9 +2,11 @@ name: Submission PR comment
 
 # Posts the results of "Submission PR" on the pull request. It runs in the
 # context of the base repository with a token that can comment, so it never
-# checks out or runs code of the pull request: it only reads the uploaded
-# artifact, treats it as untrusted text, and comments only on the pull request
-# whose head is the commit that was checked.
+# checks out or runs code of the pull request. It downloads only a small
+# artifact, reads results.json as untrusted data and writes the comment
+# itself: names must match ^[A-Za-z0-9][A-Za-z0-9._-]*$, everything else
+# shown is a number or pass/fail. It comments only on an open pull request
+# whose head is the repository and commit that was checked.
 
 on:
   workflow_run:
@@ -22,6 +24,20 @@ jobs:
       pull-requests: write
 
     steps:
+      - name: Size of the artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          size=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" \
+            --jq '[.artifacts[] | select(.name == "submission-results")] | if length == 1 then .[0].size_in_bytes else -1 end')
+          echo "artifact size: $size bytes"
+          if [ "$size" -lt 0 ] || [ "$size" -gt 1000000 ]; then
+            echo "no artifact submission-results, or larger than 1 MB"
+            exit 1
+          fi
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: submission-results
@@ -34,21 +50,54 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
-          dir="$RUNNER_TEMP/results"
-          pr=$(head -c 20 "$dir/pr-number" | tr -d '[:space:]')
-          case "$pr" in ''|*[!0-9]*) echo "invalid PR number"; exit 1;; esac
-          head=$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha)
-          if [ "$head" != "$HEAD_SHA" ]; then
-            echo "pull request $pr is at $head now, not at $HEAD_SHA: no comment"
+          results="$RUNNER_TEMP/results/results.json"
+          [ -f "$results" ] || { echo "no results.json"; exit 1; }
+          [ "$(wc -c < "$results")" -le 1000000 ] || { echo "results.json is too large"; exit 1; }
+          pr=$(jq -r '.pr | if type == "number" and . > 0 and . == floor then tostring else "" end' "$results")
+          [ -n "$pr" ] || { echo "invalid PR number"; exit 1; }
+          info=$(gh api "repos/$REPO/pulls/$pr" --jq '[.state, .head.sha, (.head.repo.full_name // "")] | @tsv')
+          IFS="$(printf '\t')" read -r state head repo <<EOF
+          $info
+          EOF
+          if [ "$state" != open ] || [ "$head" != "$HEAD_SHA" ] || [ "$repo" != "$HEAD_REPO" ]; then
+            echo "pull request $pr is $state at $repo@$head, not open at $HEAD_REPO@$HEAD_SHA: no comment"
             exit 0
           fi
           marker='<!-- skat-league-submission-check -->'
           {
             echo "$marker"
-            if [ -f "$dir/comment.md" ]; then head -c 60000 "$dir/comment.md"; else echo "No results."; fi
+            jq -r -f /dev/stdin "$results" <<'JQ'
+          def at(p): try getpath(p) catch null;
+          def arr: if type == "array" then .[:50] else [] end;
+          def name: if type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]*$") then "`\(.)`" else "(invalid name)" end;
+          def num: if type == "number" then (. * 100 | round / 100 | tostring) else "–" end;
+          def mb: if type == "number" then (. / 1024 | round | tostring) else "–" end;
+          def diff: if at(["diff"]) != null then "\(at(["diff", "mean"]) | num) ± \(at(["diff", "stderr"]) | num)" else "–" end;
+          def open: if . != null then "\(at(["summary", "correct"]) | num)/\(at(["summary", "positions"]) | num)" else "–" end;
+          def row: "| " + join(" | ") + " |";
+          "### Skat engine leaderboard: checks of the submission\n",
+          (at(["conformance"]) | arr) as $c |
+          if ($c | length) == 0 then "No new or changed registry entries."
+          else
+            (["Submission", "Conformance"] | row), "| --- | --- |",
+            ($c[] | [(at(["name"]) | name), (if at(["passed"]) == true then "passed" else "**failed**" end)] | row)
+          end,
+          (at(["league"]) | if type == "object" then
+            "\n#### Short leagues (3 open positions per game type, 2 deals per match)\n",
+            (["Submission", "Ran", "Failures", "OOM kills", "Peak memory (MB)", "Open correct",
+              "Play Δ/game", "Bidding Δ/game", "Full Δ/game"] | row),
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            (at(["submissions"]) | arr | .[] |
+              [(at(["name"]) | name), (if at(["error"]) == null then "yes" else "**no**" end),
+               (at(["failures"]) | num), (at(["oom_kills"]) | num), (at(["peak_memory_kb"]) | mb),
+               (at(["leagues", "open"]) | open), (at(["leagues", "play"]) | diff),
+               (at(["leagues", "bidding"]) | diff), (at(["leagues", "full"]) | diff)] | row)
+          else empty end)
+          JQ
             echo
             echo "Checks: $CONCLUSION ([run]($RUN_URL)), commit $HEAD_SHA."
           } > "$RUNNER_TEMP/body.md"
