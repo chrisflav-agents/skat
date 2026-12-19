@@ -35,6 +35,10 @@ written in any language; this document and the JSON Schema
   (`{"id": 7, "error": "unsupported request x"}`).
 - The harness starts the program with `sh -c RUN` in the submission
   directory (see [skat-submission.toml](../README.md#skat-submission-toml)).
+  On the leaderboard every process runs in a container of its own, without
+  network, with fixed CPU, memory and process limits and a private writable
+  `/tmp` only (see [Fair play](../README.md#fair-play)); stdin and stdout are
+  the same as for a local process.
   In the match leagues (play, bidding, full) **every seat of every game is
   played by a fresh process**: it gets the handshake, one table (`start`, the
   table's events and requests, `end`) and `bye`. In the open league one
@@ -45,7 +49,8 @@ written in any language; this document and the JSON Schema
   processes (files, sockets, shared memory, ...): two copies of a submission
   defending at the same table, or playing the same deal in another seating of
   the duplicate match, must play as if they knew nothing of each other. Doing
-  otherwise is cheating, whether or not the harness can prevent it today.
+  otherwise is cheating. The sandbox enforces most of this (separate
+  containers, no network); what it cannot see is still forbidden.
 - If the program crashes, exceeds a time limit or gets out of step with the
   harness (a line on stdout that is not JSON, or an answer with the wrong
   `id`), it is killed and started again (with a new handshake) for the next

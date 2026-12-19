@@ -1,0 +1,9 @@
+# Allocates memory without bound at its first card; CI checks that the sandbox
+# kills it at the memory limit and reports the out-of-memory kill.
+name = "memory-hog"
+author = "Christian Merten"
+language = "Python 3"
+protocol = 1
+capabilities = ["play"]
+games = ["suit"]
+run = "python3 -I main.py"

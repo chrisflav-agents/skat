@@ -61,6 +61,30 @@ jobs:
             --json results.json --markdown results.md
           cat results.md >> "$GITHUB_STEP_SUMMARY"
 
+      # The website, from the results of the smoke run.
+      - name: Leaderboard site
+        run: |
+          mkdir -p "$RUNNER_TEMP/runs"
+          cp results.json "$RUNNER_TEMP/runs/smoke.json"
+          .lake/build/bin/skat-site --runs "$RUNNER_TEMP/runs" --out "$RUNNER_TEMP/site"
+          test -s "$RUNNER_TEMP/site/index.html"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-preview
+          path: ${{ runner.temp }}/site
+          retention-days: 7
+
+      # The container path of the harness (docker run, docker kill, out-of-memory
+      # reports) against a stand-in for docker; the job below uses the real one.
+      - name: Conformance through a mock docker
+        run: |
+          export MOCK_DOCKER_STATE="$RUNNER_TEMP/mock-docker"
+          for d in examples/*/; do
+            .lake/build/bin/skat-league conformance --quiet --sandbox docker \
+              --docker tests/mock-docker/docker --path "$d"
+          done
+
       # The results depend on the seed only, not on how many deals run at once.
       - name: Results do not depend on --parallel
         run: |
@@ -70,3 +94,64 @@ jobs:
               --path examples/house --path examples/random-python --json "parallel-$p.json" > /dev/null
           done
           python3 -I scripts/compare_results.py parallel-1.json parallel-3.json
+
+  # The sandbox with real Docker: the example submissions are built into images
+  # and run in containers, the probe checks the isolation from inside, and a
+  # submission that allocates without bound is killed at the memory limit.
+  sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: leanprover/lean-action@24581d74d674803a25a81b10b059c5c0cdd344c6 # v1.6.2
+        with:
+          build-args: skat-league skat-site
+          test: false
+
+      - name: Conformance of the example submissions in containers
+        run: |
+          for d in examples/*/; do
+            echo "::group::$d"
+            .lake/build/bin/skat-league conformance --sandbox docker --path "$d"
+            echo "::endgroup::"
+          done
+
+      - name: The probe finds the isolation in place
+        run: .lake/build/bin/skat-league conformance --sandbox docker --path tests/sandbox-probe
+
+      - name: Conformance fails on a broken submission in a container
+        run: |
+          if .lake/build/bin/skat-league conformance --sandbox docker --path tests/broken-submission; then
+            echo "the conformance suite accepted tests/broken-submission"
+            exit 1
+          fi
+
+      - name: Out-of-memory kills are enforced and reported
+        run: |
+          .lake/build/bin/skat-league run --sandbox docker --quiet --memory-mb 256 \
+            --leagues play --games suit --deals 1 --path tests/memory-hog --json hog.json
+          jq -e '.submissions[0].oom_kills > 0 and .submissions[0].leagues.play.invalid > 0' hog.json
+
+      - name: League run in containers and site
+        run: |
+          mkdir -p "$RUNNER_TEMP/runs"
+          .lake/build/bin/skat-league run --sandbox docker --positions 3 --deals 1 \
+            --path examples/reference-solver --path examples/house --path examples/random-python \
+            --json "$RUNNER_TEMP/runs/sandbox.json" --markdown results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+          jq -e '[.submissions[] | select(.error)] | length == 0' "$RUNNER_TEMP/runs/sandbox.json"
+          .lake/build/bin/skat-site --runs "$RUNNER_TEMP/runs" --out "$RUNNER_TEMP/site"
+
+      - name: No container is left
+        if: always()
+        run: |
+          left=$(docker ps -aq --filter label=skat-league)
+          if [ -n "$left" ]; then
+            docker ps -a --filter label=skat-league
+            docker rm -f $left
+            exit 1
+          fi

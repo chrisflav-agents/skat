@@ -1,0 +1,11 @@
+# Checks from inside that the sandbox is in place (no network, read-only
+# filesystem, private /tmp, no capabilities, non-root, limits) and refuses the
+# handshake otherwise. CI runs the conformance suite on it with
+# --sandbox docker; it fails without the sandbox.
+name = "sandbox-probe"
+author = "Christian Merten"
+language = "Python 3"
+protocol = 1
+capabilities = ["play"]
+games = ["suit"]
+run = "python3 -I main.py"

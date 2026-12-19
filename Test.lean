@@ -566,7 +566,8 @@ def testSandbox : TestM Unit := do
   for (a, b) in [("--network", "none"), ("--cap-drop", "ALL"), ("--security-opt", "no-new-privileges"),
       ("--user", "65534:65534"), ("--memory", "2048m"), ("--memory-swap", "2048m"),
       ("--pids-limit", "256"), ("--cpus", "1"), ("--tmpfs", "/tmp:rw,nosuid,nodev,size=256m"),
-      ("--entrypoint", "sh"), ("--workdir", "/submission/a"), ("--cidfile", "/tmp/n.cid")] do
+      ("--entrypoint", "sh"), ("--workdir", "/submission/a"), ("--cidfile", "/tmp/n.cid"),
+      ("--pull", "never")] do
     check s!"sandbox: docker run {a} {b}" (pair a b) (" ".intercalate args.toList)
   check "sandbox: read-only root" (args.contains "--read-only")
   check "sandbox: no privileged flags"
