@@ -178,6 +178,19 @@ def parseToml (text : String) : Except String TomlDoc := do
 
 /-! ## Manifests -/
 
+/--
+Is `name` a valid submission name: `[A-Za-z0-9][A-Za-z0-9._-]*`? Names become
+file names (transcripts, checkouts), so they must not contain `/` or be `..`.
+-/
+def validName (name : String) : Bool :=
+  match name.toList with
+  | c :: rest => c.isAlphanum && rest.all fun c => c.isAlphanum || c == '.' || c == '_' || c == '-'
+  | [] => false
+
+def checkName (where_ name : String) : Except String Unit :=
+  unless validName name do
+    throw s!"{where_}: invalid name {name.quote} (letters, digits, '.', '_' and '-', starting with a letter or digit)"
+
 structure Manifest where
   name : String
   author : String
@@ -205,7 +218,9 @@ def Manifest.parse (text : String) : Except String Manifest := do
   let protocol ← match t.int? "protocol" with
     | some n => pure n.toNat
     | none => throw "skat-submission.toml: missing protocol"
-  return { name := ← req "name", author := ← req "author", language := ← req "language"
+  let name ← req "name"
+  checkName "skat-submission.toml" name
+  return { name, author := ← req "author", language := ← req "language"
            protocol, capabilities := ← reqs "capabilities", games := ← reqs "games"
            build := t.str? "build", run := ← req "run", code := (t.strs? "code").getD #["."] }
 
@@ -247,6 +262,7 @@ def parseRegistry (text : String) : Except String (Array Entry) := do
   for (header, t) in doc.tables do
     if header != "submission" then throw s!"unknown table [[{header}]]"
     let some name := t.str? "name" | throw "a submission without name"
+    checkName "[[submission]]" name
     if out.any (·.name == name) then throw s!"duplicate submission {name}"
     match t.str? "path", t.str? "repo", t.str? "rev" with
     | some p, none, none => out := out.push { name, source := .path p }
@@ -267,8 +283,10 @@ def shell (cmd : String) (dir : System.FilePath) (quiet : Bool := false) : IO Un
   let code ← child.wait
   if code != 0 then throw (IO.userError s!"`{cmd}` in {dir} failed with exit code {code}")
 
+/-- Run git without a terminal prompt and with empty stdin, so that it never waits for input. -/
 private def git (args : Array String) (dir : System.FilePath) : IO Unit := do
-  let out ← IO.Process.output { cmd := "git", args, cwd := dir }
+  let env := #[("GIT_TERMINAL_PROMPT", some "0")]
+  let out ← IO.Process.output { cmd := "git", args, cwd := dir, stdin := .null, env }
   if out.exitCode != 0 then
     throw (IO.userError s!"git {" ".intercalate args.toList} failed: {out.stderr}")
 
@@ -296,15 +314,41 @@ def entryDir (root cache : System.FilePath) (e : Entry) : IO System.FilePath :=
 private def skippedDirs : List String :=
   [".git", ".lake", "build", "target", "node_modules", "__pycache__", "dist", ".venv"]
 
+/-- Files larger than this are not counted (they are hardly source code). -/
+def maxCodeFileBytes : UInt64 := 1024 * 1024
+
+/--
+The regular files under `p` (or `p` itself), not following symbolic links:
+links, devices, pipes and sockets are skipped, and so are files larger than
+`maxCodeFileBytes`.
+-/
 private partial def collect (p : System.FilePath) : IO (Array System.FilePath) := do
-  if ← p.isDir then
+  let some md ← (try some <$> p.symlinkMetadata catch _ => pure none) | return #[]
+  match md.type with
+  | .dir =>
     let mut out := #[]
     for e in ← p.readDir do
       if skippedDirs.contains e.fileName then continue
       out := out ++ (← collect e.path)
     return out
-  else if ← p.pathExists then return #[p]
-  else return #[]
+  | .file => return if md.byteSize ≤ maxCodeFileBytes then #[p] else #[]
+  | _ => return #[]
+
+/--
+Does `code` (relative to `dir`) stay inside `dir`: no absolute path, no `..`
+and no symbolic link on the way?
+-/
+def staysInside (dir : System.FilePath) (code : String) : IO Bool := do
+  if code.startsWith "/" then return false
+  let parts := (code.splitOn "/").filter fun s => s != "" && s != "."
+  if parts.contains ".." then return false
+  let mut p := dir
+  for part in parts do
+    p := p / part
+    match ← (try some <$> p.symlinkMetadata catch _ => pure none) with
+    | some md => if md.type == .symlink then return false
+    | none => return true
+  return true
 
 structure CodeSize where
   files : Nat
@@ -315,14 +359,15 @@ structure CodeSize where
 deriving Inhabited
 
 /--
-Code size of a submission: the files named by `code` (relative to `dir`;
-`..` is only allowed for directories of this repository, `local`), skipping
-build directories and binary files.
+Code size of a submission: the regular files named by `code` (relative to
+`dir`; leaving `dir`, by `..`, an absolute path or a symbolic link, is only
+allowed for directories of this repository, `isLocal`), skipping build
+directories, symbolic links, binary files and files over `maxCodeFileBytes`.
 -/
 def codeSize (dir : System.FilePath) (code : Array String) (isLocal : Bool) : IO CodeSize := do
   let mut found : Array System.FilePath := #[]
   for c in code do
-    if !isLocal && (c.splitOn "/").contains ".." then
+    if !isLocal && !(← staysInside dir c) then
       throw (IO.userError s!"code path {c} leaves the submission directory")
     found := found ++ (← collect (dir / c))
   let files := (found.map toString).qsort (· < ·) |>.toList.eraseDups
