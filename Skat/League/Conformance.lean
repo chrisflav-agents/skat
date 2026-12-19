@@ -14,10 +14,15 @@ import Skat.League.Run
    the game of every supported kind;
 4. `bidding`: valid answers to `bid`, `hold`, `hand_game`, `discard` and
    `declare` (only supported game types, consistent with the hand decision);
-5. `play`: legal cards in whole games of every supported kind, also with two
-   seats of one table and several tables at once;
+5. `play`: legal cards in whole games of every supported kind, every seat
+   played by a fresh process (as in the leagues), with two seats of the
+   submission at one table in every other game;
 6. whole deals with an auction, for submissions with both `bidding` and `play`;
-7. `bye`: the program exits within two seconds.
+7. `bye`: the program exits within two seconds, also every seat process.
+
+The first process gets the handshake, the unknown messages, the `solve`
+positions and the `bidding` tables (one after the other); the games of 5. and
+6. start a fresh process for every seat.
 
 Every answer must arrive within the request time limit.
 -/
@@ -49,7 +54,11 @@ def supportedGames (hello : Hello) : Array Contract := allGames.filter hello.sup
 def conformance (cmd : Command) (limits : Limits) (manifest : Option Manifest)
     (transcript : Option System.FilePath) (seed : Nat := 7) : IO Bool := do
   let k : Checks := { passed := ← IO.mkRef 0, failed := ← IO.mkRef 0 }
-  let (c, hello) ← Client.start "conformance" cmd limits transcript
+  let stats ← Stats.new transcript
+  let (c, hello) ← Client.start "main" cmd limits stats
+  let sub ← Submission.new cmd limits stats
+  let seatsExited ← IO.mkRef true
+  let exited (ok : Bool) : IO Unit := seatsExited.modify (· && ok)
   let hello ← match hello with
     | .ok h =>
       k.check "hello" true
@@ -106,7 +115,7 @@ def conformance (cmd : Command) (limits : Limits) (manifest : Option Manifest)
       let (deal, g') := Deal.random g
       g := g'
       let seat := seatOf t
-      let table := s!"conformance-bidding-{t}"
+      let table ← randomId
       let base := [("table", Json.str table), ("seat", Lean.toJson seat.val)]
       c.notify (Json.mkObj ([("type", Json.str "start"), ("hand", cardsJson deal.hands[seat]),
         ("seed", Lean.toJson (seed + t))] ++ base))
@@ -154,11 +163,10 @@ def conformance (cmd : Command) (limits : Limits) (manifest : Option Manifest)
       -- the submission in seat `tables % 3`, and in the next seat too every other game
       let mine := tables % 3
       let two := tables % 2 == 1
-      let table := s!"conformance-play-{tables}"
       let agents ← seats fun i => do
         let house ← houseAgent (seed + i)
         let isMine := i == mine || (two && i == (mine + 1) % 3)
-        if isMine then remoteAgent c hello tally table (seed + i) house false true else pure house
+        if isMine then seatAgent sub hello tally (seed + i) house false true exited else pure house
       let _ ← playSetup agents s
       tables := tables + 1
     let invalid ← tally.invalid.get
@@ -173,17 +181,20 @@ def conformance (cmd : Command) (limits : Limits) (manifest : Option Manifest)
       g := g'
       let agents ← seats fun i => do
         let house ← houseAgent (seed + i)
-        if i != t then remoteAgent c hello tally s!"conformance-deal-{t}" (seed + i) house true true
+        if i != t then seatAgent sub hello tally (seed + i) house true true exited
         else pure house
       let _ ← playDeal agents deal
     let invalid ← tally.invalid.get
     k.check "whole deals with an auction" invalid.isEmpty
       (", ".intercalate ((invalid.extract 0 5).toList.map fun (ty, e) => s!"{ty}: {e}"))
-  let failures ← c.failures.get
+  sub.closeAll
+  let failures ← stats.failures.get
   let slow := failures.filter fun (_, e) => e.startsWith "no answer"
   k.check s!"answers within {limits.requestMs} ms" slow.isEmpty s!"{slow.size} timeouts"
   let exited ← c.close
   k.check "exits after bye" exited
+  if hello.has "play" then
+    k.check "every seat process exits after bye" (← seatsExited.get)
   let p ← k.passed.get
   let f ← k.failed.get
   IO.println s!"{p} passed, {f} failed"

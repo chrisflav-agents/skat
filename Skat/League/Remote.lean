@@ -8,6 +8,10 @@ import Skat.League.Client
 `play`); everything else, and every failed or invalid answer, is answered by
 the house agent of the seat, which sees every event as well. Card play in a
 game type the submission does not support is left to the house agent too.
+
+`seatAgent` plays one seat of one game with a fresh process of the submission
+that is stopped when the table ends, so that no process ever sees more than
+one hand of a deal, nor the same deal twice.
 -/
 
 namespace Skat.League
@@ -27,10 +31,11 @@ def Tally.new : IO Tally := do
 
 /--
 A seat at table `table` played by the submission behind `c`; `seed` is passed on in `start`
-(the house agent of the seat is usually made with the same seed).
+(the house agent of the seat is usually made with the same seed). `onEnd` runs once the
+table has ended.
 -/
 def remoteAgent (c : Client) (hello : Hello) (tally : Tally) (table : String) (seed : Nat)
-    (house : Agent) (bidding play : Bool) : IO Agent := do
+    (house : Agent) (bidding play : Bool) (onEnd : IO Unit := pure ()) : IO Agent := do
   let seatRef ← IO.mkRef (0 : Seat)
   let ended ← IO.mkRef false
   let base (seat : Seat) : List (String × Json) :=
@@ -55,6 +60,7 @@ def remoteAgent (c : Client) (hello : Hello) (tally : Tally) (table : String) (s
     if !(← ended.get) then
       ended.set true
       send seat "end" [("result", result)]
+      onEnd
   return {
     name := hello.name
     newDeal := fun seat hand => do
@@ -110,5 +116,36 @@ def remoteAgent (c : Client) (hello : Hello) (tally : Tally) (table : String) (s
       finishTable (← seatRef.get) (resultJson r)
       house.finish r
   }
+
+/-- How to start fresh processes of a submission. -/
+structure Submission where
+  cmd : Command
+  limits : Limits
+  /-- Counters of all its processes. -/
+  stats : Stats
+  /-- Every process started for a seat, to make sure all of them are stopped. -/
+  clients : IO.Ref (Array Client)
+
+def Submission.new (cmd : Command) (limits : Limits) (stats : Stats) : IO Submission := do
+  return { cmd, limits, stats, clients := ← IO.mkRef #[] }
+
+/-- Stop every seat process that is still running. -/
+def Submission.closeAll (s : Submission) : IO Unit := do
+  for c in ← s.clients.get do
+    let _ ← c.close
+  s.clients.set #[]
+
+/--
+A seat played by a fresh process of the submission, at a table with a random
+id; the process is stopped when the table ends. `exited` records whether it
+exited by itself after `bye`. If it fails to start, every decision falls back
+to the house agent (and counts as invalid).
+-/
+def seatAgent (s : Submission) (hello : Hello) (tally : Tally) (seed : Nat) (house : Agent)
+    (bidding play : Bool) (exited : Bool → IO Unit := fun _ => pure ()) : IO Agent := do
+  let table ← randomId
+  let (c, _) ← Client.start table s.cmd s.limits s.stats
+  s.clients.modify (·.push c)
+  remoteAgent c hello tally table seed house bidding play (onEnd := do exited (← c.close))
 
 end Skat.League

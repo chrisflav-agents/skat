@@ -206,7 +206,12 @@ def runOne (o : Options) (t : Target) (graded : IO (Array Graded)) : IO Json := 
   let code ← codeSize t.dir m.code t.isLocal
   let transcript := o.transcripts.map fun d => System.FilePath.mk d / s!"{m.name}.jsonl"
   if let some d := o.transcripts then IO.FS.createDirAll d
-  let (c, hello) ← Client.start m.name { run := m.run, dir := t.dir } o.cfg.limits transcript
+  let stats ← Stats.new transcript
+  let cmd : Command := { run := m.run, dir := t.dir }
+  -- the first process answers the handshake and the open league; the match leagues start a
+  -- fresh process for every seat of every game
+  let (c, hello) ← Client.start "main" cmd o.cfg.limits stats
+  let sub ← Submission.new cmd o.cfg.limits stats
   let base : List (String × Json) :=
     [("name", Json.str m.name), ("author", Json.str m.author), ("language", Json.str m.language),
      ("source", t.source),
@@ -220,17 +225,25 @@ def runOne (o : Options) (t : Target) (graded : IO (Array Graded)) : IO Json := 
       ("games", Json.arr #[])])
   | .ok hello =>
     let mut leagues : List (String × Json) := []
-    for l in o.cfg.leagues do
-      if !capableOf hello l then continue
-      IO.eprintln s!"  {l} league"
-      let r ← if l == "open" then runOpen c hello (← graded) else runMatch c hello o.cfg l
-      leagues := leagues ++ [(l, r)]
-    let _ ← c.close
+    try
+      -- the open league first, while the first process still runs
+      let order := o.cfg.leagues.filter (· == "open") ++ o.cfg.leagues.filter (· != "open")
+      for l in order do
+        if !capableOf hello l then continue
+        IO.eprintln s!"  {l} league"
+        let r ← if l == "open" then runOpen c hello (← graded) else do
+          let _ ← c.close
+          runMatch sub hello o.cfg l
+        leagues := leagues ++ [(l, r)]
+    finally
+      let _ ← c.close
+      sub.closeAll
+    let inOrder := o.cfg.leagues.toList.filterMap fun l => (leagues.lookup l).map (l, ·)
     return Json.mkObj (base ++
       [("capabilities", Lean.toJson hello.capabilities), ("games", Lean.toJson hello.games),
-       ("peak_memory_kb", Lean.toJson (← c.peakKb.get)),
-       ("failures", Lean.toJson (← c.failures.get).size),
-       ("leagues", Json.mkObj leagues)])
+       ("peak_memory_kb", Lean.toJson (← stats.peakKb.get)),
+       ("failures", Lean.toJson (← stats.failures.get).size),
+       ("leagues", Json.mkObj inOrder)])
 
 def runCmd (o : Options) : IO UInt32 := do
   let ts ← targets o

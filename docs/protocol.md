@@ -33,11 +33,24 @@ written in any language; this document and the JSON Schema
 - Ignore unknown fields and notifications of unknown types: later minor
   versions may add them. Answer requests of unknown types with an error
   (`{"id": 7, "error": "unsupported request x"}`).
-- The program is started once per run (`sh -c RUN` in the submission
-  directory, see [skat-submission.toml](../README.md#skat-submission-toml)) and
-  may then sit at many tables, in several seats of one table, and solve many
-  positions. If it crashes or exceeds a time limit, it is killed and started
-  again (with a new handshake) for the next request.
+- The harness starts the program with `sh -c RUN` in the submission
+  directory (see [skat-submission.toml](../README.md#skat-submission-toml)).
+  In the match leagues (play, bidding, full) **every seat of every game is
+  played by a fresh process**: it gets the handshake, one table (`start`, the
+  table's events and requests, `end`) and `bye`. In the open league one
+  process answers all positions; in the conformance suite one process may also
+  get several tables, one after the other.
+- **No state between tables or processes.** A program must not carry
+  anything from one table to another, nor exchange information with other
+  processes (files, sockets, shared memory, ...): two copies of a submission
+  defending at the same table, or playing the same deal in another seating of
+  the duplicate match, must play as if they knew nothing of each other. Doing
+  otherwise is cheating, whether or not the harness can prevent it today.
+- If the program crashes, exceeds a time limit or gets out of step with the
+  harness (a line on stdout that is not JSON, or an answer with the wrong
+  `id`), it is killed and started again (with a new handshake) for the next
+  request. Lines longer than 1 MiB are not accepted. Only write answers to
+  stdout.
 
 ## Notation
 
@@ -146,12 +159,12 @@ must be legal and keep the value.
 ## Tables: `start`, `event`, `end`
 
 For `bidding` and `play`, the submission sits at **tables**. Every message of
-a table carries `table` (an opaque string) and `seat` (the submission's seat).
-A program can sit at several tables at once and in several seats of one table;
-`(table, seat)` identifies one player.
+a table carries `table` (an opaque random string; it says nothing about the
+deal) and `seat` (the submission's seat). A process plays one seat of a
+table; `(table, seat)` identifies the player.
 
 ```json
-{"type": "start", "table": "full-17", "seat": 2, "hand": ["CJ", "..."], "seed": 1234}
+{"type": "start", "table": "3f9a0c4e1b7d2a65", "seat": 2, "hand": ["CJ", "..."], "seed": 1234}
 ```
 
 `start` opens a table: `hand` holds the seat's ten cards (in the play league
@@ -170,13 +183,13 @@ sees it:
 | `played` | `player` played `card` |
 
 ```json
-{"type": "event", "table": "full-17", "seat": 2, "event": "played", "player": 0, "card": "SA"}
+{"type": "event", "table": "3f9a0c4e1b7d2a65", "seat": 2, "event": "played", "player": 0, "card": "SA"}
 ```
 
 `end` closes the table. `result` is `null` if the deal was passed in, else
 
 ```json
-{"type": "end", "table": "full-17", "seat": 2,
+{"type": "end", "table": "3f9a0c4e1b7d2a65", "seat": 2,
  "result": {"declarer": 0, "game": "clubs", "bid": 20, "won": true, "overbid": false,
             "value": 36, "score": 36, "declarer_points": 74, "matadors": 2}}
 ```
@@ -213,7 +226,7 @@ be played and is lost as the cheapest suit or grand game (ISkO 3.4.4).
 A request to a player with the `play` capability whenever it is to move:
 
 ```json
-{"type": "play", "id": 40, "table": "play-3", "seat": 1,
+{"type": "play", "id": 40, "table": "b81e5d0c29f4a376", "seat": 1,
  "hand": ["CJ", "HA", "H7"], "legal": ["HA", "H7"],
  "declarer": 0, "game": "hearts", "bid": 18,
  "tricks": [{"leader": 0, "cards": ["SJ", "HJ", "CJ"]}],
@@ -242,15 +255,17 @@ The play request is self-contained, so a stateless player can ignore
 {"type": "bye"}
 ```
 
-The run is over: exit (with status 0) within two seconds. End of input on
-stdin means the same.
+The run (or the table) is over: exit (with status 0) within two seconds. End
+of input on stdin means the same. The harness then stops the process group of
+the program and everything the program started.
 
 ## Errors, limits and fallbacks
 
 - An answer to a request may be `{"id": N, "error": "message"}` instead.
 - The harness gives every answer a time limit (default 10 s; 30 s for the
   start of the program and the handshake). A program that exceeds it is
-  killed and restarted for the next request; after five restarts it is given
+  killed (`SIGTERM`, then `SIGKILL` to its process group and everything it
+  started) and restarted for the next request; after five restarts it is given
   up for the rest of the run. Notifications sent while the program was down
   are lost, so a restarted program can get requests of tables whose `start`
   it never saw; the requests carry everything needed to answer them.
@@ -289,7 +304,9 @@ deterministic for a seed.
 
 The match leagues are duplicate matches: every deal is played six times, with
 the submission in each seat against two house agents and with the house agent
-in each seat against two copies of the submission, so card luck cancels. The
+in each seat against two copies of the submission, so card luck cancels.
+Every seat of every game is a fresh process, so no process sees a second hand
+of the deal or meets the deal again. The
 result is the difference in points per seat-game (with its standard error),
 also broken down by game type.
 
@@ -302,8 +319,8 @@ the source) and the number of failures.
 `skat-league conformance --path DIR` checks a program against this document:
 the handshake (and that it agrees with `skat-submission.toml`), unknown
 messages, every declared capability with positions and games of every
-supported game type, several tables and seats at once, time limits and the
-exit after `bye`. With `--transcript FILE` it records every message; the
+supported game type, games with a fresh process for every seat (and two seats
+of the submission at one table), time limits and the exit after `bye`. With `--transcript FILE` it records every message; the
 script `scripts/check_transcript.py FILE` validates such a transcript against
 the JSON Schema.
 
