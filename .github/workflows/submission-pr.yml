@@ -4,9 +4,9 @@ name: Submission PR
 # short leagues for every added or bumped entry, in the sandbox. This runs
 # untrusted code (the submissions, and the harness as changed by the pull
 # request), so it runs on `pull_request` with a read-only token and no
-# secrets. The results are uploaded as an artifact; the workflow
-# "Submission PR comment" posts them, without checking out or running
-# anything of the pull request.
+# secrets. The results are uploaded as an artifact (results.json); the
+# workflow "Submission PR comment" turns them into a comment, without checking
+# out or running anything of the pull request.
 
 on:
   pull_request:
@@ -38,6 +38,9 @@ jobs:
           build-args: skat-league
           test: false
 
+      # The results go into results.json, numbers and pass/fail only; the
+      # comment is written from it by the trusted workflow, never from text of
+      # this run.
       - name: Conformance and leagues of the changed entries
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -45,46 +48,27 @@ jobs:
         run: |
           out="$RUNNER_TEMP/out"
           mkdir -p "$out"
-          echo "$PR_NUMBER" > "$out/pr-number"
-          echo "$HEAD_SHA" > "$out/head-sha"
           league=.lake/build/bin/skat-league
           names=$($league changed --base "$RUNNER_TEMP/base.toml")
-          comment="$out/comment.md"
-          echo "### Skat engine leaderboard: checks of the submission" > "$comment"
-          echo >> "$comment"
-          if [ -z "$names" ]; then
-            echo "No new or changed registry entries." >> "$comment"
-            exit 0
-          fi
           failed=0
+          : > "$RUNNER_TEMP/conformance.jsonl"
           for name in $names; do
             echo "::group::conformance $name"
-            if $league conformance --sandbox docker --quiet --only "$name" > "$out/conformance-$name.txt" 2>&1; then
-              status="passed"
-            else
-              status="**failed**"
-              failed=1
-            fi
-            cat "$out/conformance-$name.txt"
+            if $league conformance --sandbox docker --quiet --only "$name"; then passed=true; else passed=false; failed=1; fi
             echo "::endgroup::"
-            {
-              echo "<details><summary>Conformance of <code>$name</code>: $status</summary>"
-              echo
-              echo '```'
-              tail -n 60 "$out/conformance-$name.txt"
-              echo '```'
-              echo "</details>"
-              echo
-            } >> "$comment"
+            jq -cn --arg name "$name" --argjson passed "$passed" '{name: $name, passed: $passed}' \
+              >> "$RUNNER_TEMP/conformance.jsonl"
           done
-          $league run --sandbox docker --quiet --only "$(echo $names | tr ' ' ',')" \
-            --positions 3 --deals 2 --json "$out/results.json" --markdown "$out/results.md" || failed=1
-          {
-            echo "#### Short leagues (3 open positions per game type, 2 deals per match)"
-            echo
-            cat "$out/results.md"
-          } >> "$comment"
-          cat "$comment" >> "$GITHUB_STEP_SUMMARY"
+          echo null > "$RUNNER_TEMP/league.json"
+          if [ -n "$names" ]; then
+            $league run --sandbox docker --quiet --only "$(echo $names | tr ' ' ',')" \
+              --positions 3 --deals 2 --json "$RUNNER_TEMP/league.json" --markdown results.md || failed=1
+            cat results.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          jq -n --argjson pr "$PR_NUMBER" --arg head_sha "$HEAD_SHA" \
+            --slurpfile conformance "$RUNNER_TEMP/conformance.jsonl" \
+            --slurpfile league "$RUNNER_TEMP/league.json" \
+            '{pr: $pr, head_sha: $head_sha, conformance: $conformance, league: $league[0]}' > "$out/results.json"
           exit $failed
 
       - name: Remove the containers
