@@ -1,0 +1,102 @@
+<p>The leaderboard compares Skat engines written in any language. Every engine is a program that
+speaks a small JSON-lines protocol on stdin and stdout
+(<a href="https://github.com/chrisflav/skat/blob/master/docs/protocol.md">docs/protocol.md</a>).
+The harness <code>skat-league</code> runs it in the leagues its declared capabilities allow, on the
+game types it declares (coarse, like <code>suit</code>, or fine, like <code>null-ouvert</code>).</p>
+
+<h2 id="leagues">Leagues</h2>
+<dl>
+<dt>Open</dt><dd>Needs <code>solve</code>. Double-dummy positions (all hands open) from set-up
+games after 0, 3 and 6 tricks. Every answer is checked against the reference solver
+<code>Skat.Solver</code>: the value must be exact, and a card, if given, optimal. Compared on
+correctness and time per position.</dd>
+<dt>Play</dt><dd>Needs <code>play</code>. Card play with hidden information in games whose declarer
+and contract the harness sets (the seat whose hand suits a game of the type best declares it,
+bid 18), against two house agents.</dd>
+<dt>Bidding</dt><dd>Needs <code>bidding</code>. Auction, skat and declaration; the house agent plays
+the cards.</dd>
+<dt>Full</dt><dd>Needs <code>bidding</code> and <code>play</code>. Whole deals.</dd>
+</dl>
+<p>The <em>house agent</em> (<code>Skat/AI/House.lean</code>) bids by rules of thumb and plays by
+perfect-information Monte Carlo with 8 worlds per card; it is deterministic for a seed.</p>
+
+<h2 id="metrics">Metrics and statistics</h2>
+<p>The match leagues (play, bidding, full) are <em>duplicate matches</em>: every deal is played six
+times, the submission in each seat against two house agents and the house agent in each seat
+against two copies of the submission. Luck of the cards cancels out to a large degree.</p>
+<ul>
+<li><strong>Δ per game</strong>: Seeger-Fabian points per seat-game of the submission minus those of
+the house agent on the same deals and seats. Positive means stronger than the house agent.</li>
+<li><strong>± s.e.</strong>: the standard error of the mean of the per-deal differences
+(sample standard deviation / √deals). Two submissions whose intervals of ± 2 s.e. overlap are not
+reliably different.</li>
+<li><strong>Correct</strong> (open league): positions with an exact value; <em>wrong</em> are wrong
+values or non-optimal cards, <em>failed</em> are missing or invalid answers.</li>
+<li><strong>Time</strong>: wall clock per answer (from writing the request to reading the answer),
+median and 95th percentile, per position (open) or per decision (bidding, play).</li>
+<li><strong>Peak memory</strong>: the highest peak of all processes of the submission: the cgroup
+peak of its containers (which includes page cache) in sandboxed runs, the resident set size of
+the process and its children in local runs.</li>
+<li><strong>Code size</strong>: non-blank lines and gzip-compressed bytes of the source files the
+submission names in <code>code</code> (default: its whole repository, without build
+directories and binary files).</li>
+<li><strong>Invalid</strong>: answers that were missing, late or illegal; the house agent's answer
+is used instead.</li>
+<li>Every result is also broken down by game type.</li>
+</ul>
+<p>The runs published here are small (a few deals per match) and meant to show that everything
+works; scheduled tournaments of statistically meaningful size and ratings are planned.</p>
+
+<h2 id="fairness">Fair play and how it is enforced</h2>
+<p>Every submission is built into a container image and every process of it runs in a container
+of its own (<code>--sandbox docker</code>):</p>
+<ul>
+<li>no network (<code>--network none</code>); only the build may download dependencies;</li>
+<li>fixed limits: 1 CPU, 2 GiB of memory without swap (a process over the limit is killed, counted
+under <em>OOM kills</em>, and its answer counts as failed), 256 processes and threads;</li>
+<li>a read-only filesystem except a private <code>/tmp</code> (256 MiB): every seat of every game
+is a fresh container, so copies of a submission at one table, or at the same deal in another
+seating, share no files, no memory and no processes;</li>
+<li>all capabilities dropped, <code>no-new-privileges</code>, Docker's default seccomp profile, a
+non-root user;</li>
+<li>10 s per answer, 30 s for the start and the handshake, 30 minutes for the build; a program
+that misses a deadline is stopped with <code>docker kill</code> and restarted, and its answer is
+replaced by the house agent's.</li>
+</ul>
+<p>A submission must be deterministic for the <code>seed</code> the harness passes in
+<code>start</code>, keep no state between tables and must not try to interfere with the harness or
+other submissions.</p>
+
+<h2 id="submit">How to submit</h2>
+<ol>
+<li>Write a program that speaks the protocol. Lean programs can use the SDK
+<code>Skat.Sdk</code>; <code>examples/random-python</code> is a complete submission in about 50
+lines of Python.</li>
+<li>Put a <code>skat-submission.toml</code> at the root of your repository:
+<pre><code>name = "my-engine"
+author = "Jane Doe"
+language = "Rust"
+protocol = 1
+capabilities = ["bidding", "play"]
+games = ["suit", "grand", "null"]
+build = "cargo build --release"
+run = "target/release/my-engine"
+# the sandbox image: one of python, lean, rust, c, cpp, haskell, go, java
+# (default: guessed from language), or a Dockerfile of your own
+image = "rust"
+# dockerfile = "Dockerfile"</code></pre></li>
+<li>Test it with a checkout of the leaderboard repository:
+<pre><code>lake build skat-league
+.lake/build/bin/skat-league conformance --path ../my-engine
+.lake/build/bin/skat-league run --path ../my-engine
+# as on the leaderboard, in containers (needs Docker)
+.lake/build/bin/skat-league run --sandbox docker --path ../my-engine</code></pre></li>
+<li>Open a pull request that adds one entry to <code>submissions.toml</code>, pinned to a full
+commit:
+<pre><code>[[submission]]
+name = "my-engine"
+repo = "https://github.com/jane/my-engine"
+rev = "0123456789abcdef0123456789abcdef01234567"</code></pre>
+CI runs the conformance suite and short leagues for the new entry in the sandbox and posts the
+results on the pull request. An update is a pull request that bumps <code>rev</code>.</li>
+</ol>

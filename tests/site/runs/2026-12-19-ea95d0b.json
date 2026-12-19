@@ -1,0 +1,535 @@
+{
+ "submissions": [
+  {
+   "source": {
+    "path": "examples/house"
+   },
+   "peak_memory_kb": 180000,
+   "oom_kills": 0,
+   "name": "house",
+   "leagues": {
+    "play": {
+     "time_play": {
+      "p95_ms": 155.37,
+      "median_ms": 0.76,
+      "max_ms": 553.36,
+      "count": 261
+     },
+     "time_bidding": {
+      "p95_ms": 0,
+      "median_ms": 0,
+      "max_ms": 0,
+      "count": 0
+     },
+     "points_per_game": 0.11,
+     "passed": 0,
+     "invalid_examples": [],
+     "invalid": 0,
+     "house_points_per_game": 0.11,
+     "house_declared_won": 3,
+     "house_declared": 9,
+     "games": 18,
+     "diff": {
+      "stderr": 0,
+      "n": 3,
+      "mean": 0
+     },
+     "delegated": 0,
+     "declared_won": 3,
+     "declared": 9,
+     "deals": 3,
+     "by_game": {
+      "suit": {
+       "points_per_game": 27.67,
+       "passed": 0,
+       "house_points_per_game": 27.67,
+       "house_declared_won": 3,
+       "house_declared": 3,
+       "games": 6,
+       "diff": {
+        "stderr": 0,
+        "n": 1,
+        "mean": 0
+       },
+       "declared_won": 3,
+       "declared": 3,
+       "deals": 1
+      },
+      "null": {
+       "points_per_game": -5.33,
+       "passed": 0,
+       "house_points_per_game": -5.33,
+       "house_declared_won": 0,
+       "house_declared": 3,
+       "games": 6,
+       "diff": {
+        "stderr": 0,
+        "n": 1,
+        "mean": 0
+       },
+       "declared_won": 0,
+       "declared": 3,
+       "deals": 1
+      },
+      "grand": {
+       "points_per_game": -22,
+       "passed": 0,
+       "house_points_per_game": -22,
+       "house_declared_won": 0,
+       "house_declared": 3,
+       "games": 6,
+       "diff": {
+        "stderr": 0,
+        "n": 1,
+        "mean": 0
+       },
+       "declared_won": 0,
+       "declared": 3,
+       "deals": 1
+      }
+     }
+    },
+    "full": {
+     "time_play": {
+      "p95_ms": 109.94,
+      "median_ms": 0.51,
+      "max_ms": 247.88,
+      "count": 90
+     },
+     "time_bidding": {
+      "p95_ms": 5.38,
+      "median_ms": 0.17,
+      "max_ms": 5.38,
+      "count": 18
+     },
+     "points_per_game": 38.67,
+     "passed": 0,
+     "invalid_examples": [],
+     "invalid": 0,
+     "house_points_per_game": 38.67,
+     "house_declared_won": 3,
+     "house_declared": 3,
+     "games": 6,
+     "diff": {
+      "stderr": 0,
+      "n": 1,
+      "mean": 0
+     },
+     "delegated": 0,
+     "declared_won": 3,
+     "declared": 3,
+     "deals": 1,
+     "by_game": {
+      "suit": {
+       "won": 3,
+       "mean_score": 66,
+       "declared": 3
+      }
+     }
+    },
+    "bidding": {
+     "time_play": {
+      "p95_ms": 0,
+      "median_ms": 0,
+      "max_ms": 0,
+      "count": 0
+     },
+     "time_bidding": {
+      "p95_ms": 0.31,
+      "median_ms": 0.23,
+      "max_ms": 0.31,
+      "count": 18
+     },
+     "points_per_game": 38.67,
+     "passed": 0,
+     "invalid_examples": [],
+     "invalid": 0,
+     "house_points_per_game": 38.67,
+     "house_declared_won": 3,
+     "house_declared": 3,
+     "games": 6,
+     "diff": {
+      "stderr": 0,
+      "n": 1,
+      "mean": 0
+     },
+     "delegated": 0,
+     "declared_won": 3,
+     "declared": 3,
+     "deals": 1,
+     "by_game": {
+      "suit": {
+       "won": 3,
+       "mean_score": 66,
+       "declared": 3
+      }
+     }
+    }
+   },
+   "language": "Lean 4",
+   "games": [
+    "suit",
+    "grand",
+    "null"
+   ],
+   "failures": 0,
+   "code": {
+    "lines": 1068,
+    "gzip_bytes": 15925,
+    "files": 7
+   },
+   "capabilities": [
+    "bidding",
+    "play"
+   ],
+   "build_seconds": 0,
+   "author": "Christian Merten"
+  },
+  {
+   "source": {
+    "path": "examples/reference-solver"
+   },
+   "peak_memory_kb": 52000,
+   "oom_kills": 0,
+   "name": "reference-solver",
+   "leagues": {
+    "open": {
+     "summary": {
+      "wrong": 0,
+      "time": {
+       "p95_ms": 13.75,
+       "median_ms": 5.15,
+       "max_ms": 13.75,
+       "count": 6
+      },
+      "positions": 6,
+      "failed": 0,
+      "correct": 6
+     },
+     "skipped": 0,
+     "mistakes": [],
+     "by_game": {
+      "suit": {
+       "wrong": 0,
+       "time": {
+        "p95_ms": 6.93,
+        "median_ms": 3.03,
+        "max_ms": 6.93,
+        "count": 2
+       },
+       "positions": 2,
+       "failed": 0,
+       "correct": 2
+      },
+      "null": {
+       "wrong": 0,
+       "time": {
+        "p95_ms": 13.75,
+        "median_ms": 5.15,
+        "max_ms": 13.75,
+        "count": 2
+       },
+       "positions": 2,
+       "failed": 0,
+       "correct": 2
+      },
+      "grand": {
+       "wrong": 0,
+       "time": {
+        "p95_ms": 9.67,
+        "median_ms": 4.48,
+        "max_ms": 9.67,
+        "count": 2
+       },
+       "positions": 2,
+       "failed": 0,
+       "correct": 2
+      }
+     }
+    }
+   },
+   "language": "Lean 4",
+   "games": [
+    "suit",
+    "grand",
+    "null"
+   ],
+   "failures": 0,
+   "code": {
+    "lines": 743,
+    "gzip_bytes": 11309,
+    "files": 3
+   },
+   "capabilities": [
+    "solve"
+   ],
+   "build_seconds": 0,
+   "author": "Christian Merten"
+  },
+  {
+   "source": {
+    "path": "examples/random-python"
+   },
+   "peak_memory_kb": 9000,
+   "oom_kills": 0,
+   "name": "random-python",
+   "leagues": {
+    "play": {
+     "time_play": {
+      "p95_ms": 0.97,
+      "median_ms": 0.23,
+      "max_ms": 2.87,
+      "count": 90
+     },
+     "time_bidding": {
+      "p95_ms": 0,
+      "median_ms": 0,
+      "max_ms": 0,
+      "count": 0
+     },
+     "points_per_game": 10,
+     "passed": 0,
+     "invalid_examples": [],
+     "invalid": 0,
+     "house_points_per_game": 32.11,
+     "house_declared_won": 3,
+     "house_declared": 3,
+     "games": 6,
+     "diff": {
+      "stderr": 0,
+      "n": 1,
+      "mean": -22.11
+     },
+     "delegated": 0,
+     "declared_won": 2,
+     "declared": 3,
+     "deals": 1,
+     "by_game": {
+      "suit": {
+       "points_per_game": 10,
+       "passed": 0,
+       "house_points_per_game": 32.11,
+       "house_declared_won": 3,
+       "house_declared": 3,
+       "games": 6,
+       "diff": {
+        "stderr": 0,
+        "n": 1,
+        "mean": -22.11
+       },
+       "declared_won": 2,
+       "declared": 3,
+       "deals": 1
+      }
+     }
+    }
+   },
+   "language": "Python 3",
+   "games": [
+    "suit"
+   ],
+   "failures": 0,
+   "code": {
+    "lines": 50,
+    "gzip_bytes": 908,
+    "files": 2
+   },
+   "capabilities": [
+    "play"
+   ],
+   "build_seconds": 0,
+   "author": "Christian Merten"
+  },
+  {
+   "source": {
+    "repo": "https://github.com/jane/evil-engine",
+    "rev": "0123456789abcdef0123456789abcdef01234567"
+   },
+   "peak_memory_kb": 9000,
+   "oom_kills": 0,
+   "name": "evil",
+   "leagues": {
+    "play": {
+     "time_play": {
+      "p95_ms": 0.97,
+      "median_ms": 0.23,
+      "max_ms": 2.87,
+      "count": 90
+     },
+     "time_bidding": {
+      "p95_ms": 0,
+      "median_ms": 0,
+      "max_ms": 0,
+      "count": 0
+     },
+     "points_per_game": 10,
+     "passed": 0,
+     "invalid_examples": [],
+     "invalid": 0,
+     "house_points_per_game": 32.11,
+     "house_declared_won": 3,
+     "house_declared": 3,
+     "games": 6,
+     "diff": {
+      "stderr": 0,
+      "n": 1,
+      "mean": -22.11
+     },
+     "delegated": 0,
+     "declared_won": 2,
+     "declared": 3,
+     "deals": 1,
+     "by_game": {
+      "suit": {
+       "points_per_game": 10,
+       "passed": 0,
+       "house_points_per_game": 32.11,
+       "house_declared_won": 3,
+       "house_declared": 3,
+       "games": 6,
+       "diff": {
+        "stderr": 0,
+        "n": 1,
+        "mean": -22.11
+       },
+       "declared_won": 2,
+       "declared": 3,
+       "deals": 1
+      }
+     }
+    }
+   },
+   "language": "\"><img src=x onerror=alert(1)>",
+   "games": [
+    "suit"
+   ],
+   "failures": 0,
+   "code": {
+    "lines": 50,
+    "gzip_bytes": 908,
+    "files": 2
+   },
+   "capabilities": [
+    "play"
+   ],
+   "build_seconds": 0,
+   "author": "<script>alert(1)</script>"
+  },
+  {
+   "source": {
+    "repo": "javascript:alert(1)//github.com/x/y",
+    "rev": "0123456789abcdef0123456789abcdef01234567"
+   },
+   "peak_memory_kb": 9000,
+   "oom_kills": 0,
+   "name": "../../etc",
+   "leagues": {
+    "play": {
+     "time_play": {
+      "p95_ms": 0.97,
+      "median_ms": 0.23,
+      "max_ms": 2.87,
+      "count": 90
+     },
+     "time_bidding": {
+      "p95_ms": 0,
+      "median_ms": 0,
+      "max_ms": 0,
+      "count": 0
+     },
+     "points_per_game": 10,
+     "passed": 0,
+     "invalid_examples": [],
+     "invalid": 0,
+     "house_points_per_game": 32.11,
+     "house_declared_won": 3,
+     "house_declared": 3,
+     "games": 6,
+     "diff": {
+      "stderr": 0,
+      "n": 1,
+      "mean": -22.11
+     },
+     "delegated": 0,
+     "declared_won": 2,
+     "declared": 3,
+     "deals": 1,
+     "by_game": {
+      "suit": {
+       "points_per_game": 10,
+       "passed": 0,
+       "house_points_per_game": 32.11,
+       "house_declared_won": 3,
+       "house_declared": 3,
+       "games": 6,
+       "diff": {
+        "stderr": 0,
+        "n": 1,
+        "mean": -22.11
+       },
+       "declared_won": 2,
+       "declared": 3,
+       "deals": 1
+      }
+     }
+    }
+   },
+   "language": "Python 3",
+   "games": [
+    "suit"
+   ],
+   "failures": 0,
+   "code": {
+    "lines": 50,
+    "gzip_bytes": 908,
+    "files": 2
+   },
+   "capabilities": [
+    "play"
+   ],
+   "build_seconds": 0,
+   "author": "Christian Merten"
+  },
+  {
+   "name": "broken",
+   "source": {
+    "repo": "https://github.com/jane/broken",
+    "rev": "89abcdef0123456789abcdef0123456789abcdef"
+   },
+   "error": "build: `docker build` took longer than 1800 s",
+   "capabilities": [],
+   "games": []
+  }
+ ],
+ "protocol": 1,
+ "lean": "4.37.1",
+ "date": "2026-12-19T21:15:09Z",
+ "config": {
+  "timeout_ms": 10000,
+  "seed": 1,
+  "sandbox": {
+   "tmpfs_mb": 256,
+   "runtime": "docker",
+   "pids": 256,
+   "network": "none",
+   "memory_mb": 2048,
+   "cpus": "1",
+   "build_timeout_s": 1800
+  },
+  "positions": 2,
+  "leagues": [
+   "open",
+   "play",
+   "bidding",
+   "full"
+  ],
+  "hello_timeout_ms": 30000,
+  "games": [
+   "suit",
+   "grand",
+   "null"
+  ],
+  "deals": 1
+ },
+ "commit": "ea95d0b1a01c1b4c013611e239ba571bf9f16a44"
+}

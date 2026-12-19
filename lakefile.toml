@@ -1,7 +1,7 @@
 name = "skat"
 version = "0.1.0"
 defaultTargets = [
-  "skat", "skat-test", "skat-bench", "skat-eval", "skat-league", "reference-solver", "skat-house"]
+  "skat", "skat-test", "skat-bench", "skat-eval", "skat-league", "skat-site", "reference-solver", "skat-house"]
 testDriver = "«skat-test»"
 
 [leanOptions]
@@ -29,6 +29,10 @@ root = "Eval"
 [[lean_exe]]
 name = "skat-league"
 root = "League"
+
+[[lean_exe]]
+name = "skat-site"
+root = "Site"
 
 [[lean_exe]]
 name = "reference-solver"
