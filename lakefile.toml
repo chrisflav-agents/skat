@@ -23,3 +23,16 @@ root = "Bench"
 [[lean_exe]]
 name = "skat-eval"
 root = "Eval"
+[[lean_exe]]
+name = "skat-league"
+root = "League"
+
+[[lean_exe]]
+name = "reference-solver"
+srcDir = "examples/reference-solver"
+root = "ReferenceSolver"
+
+[[lean_exe]]
+name = "skat-house"
+srcDir = "examples/house"
+root = "House"

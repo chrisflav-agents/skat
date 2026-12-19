@@ -22,3 +22,6 @@ import Skat.AI.Value
 import Skat.AI.Joint
 import Skat.AI.Endgame
 import Skat.Web
+import Skat.AI.House
+import Skat.Protocol
+import Skat.Sdk

@@ -1,0 +1,9 @@
+# Random legal cards in suit games: the smallest possible submission, and a
+# test that the protocol works from any language and for subsets.
+name = "random-python"
+author = "Christian Merten"
+language = "Python 3"
+protocol = 1
+capabilities = ["play"]
+games = ["suit"]
+run = "python3 -I main.py"

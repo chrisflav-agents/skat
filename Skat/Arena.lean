@@ -28,6 +28,8 @@ structure ArenaReport where
   /-- Per deal: average points per seat of A minus those of B. -/
   diffs : Array Float := #[]
   passed : Nat := 0
+  /-- Every game played, with the seats of side A. -/
+  games : Array (DealRecord × List Seat) := #[]
 deriving Inhabited
 
 namespace ArenaReport
@@ -62,26 +64,33 @@ private def addGame (stats : SideStats) (rec : DealRecord) (seats : List Seat) :
     else stats
   | _, _ => stats
 
+/-- Plays one deal with three agents, e.g. `playDeal` or a game with a fixed contract. -/
+abbrev DealRunner := Vector Agent 3 → Deal → IO DealRecord
+
 /-- Play one deal in all six seatings. -/
-def duplicateDeal (mkA mkB : AgentFactory) (deal : Deal) (seed : Nat) :
-    IO (SideStats × SideStats × Nat) := do
+def duplicateDeal (mkA mkB : AgentFactory) (deal : Deal) (seed : Nat)
+    (run : DealRunner := fun agents deal => playDeal agents deal) :
+    IO (SideStats × SideStats × Nat × Array (DealRecord × List Seat)) := do
   let mut a : SideStats := {}
   let mut b : SideStats := {}
   let mut passed := 0
+  let mut games := #[]
   for (lone, isA) in [(0, true), (1, true), (2, true), (0, false), (1, false), (2, false)] do
     let make (k : Nat) : IO Agent := (if (k == lone) == isA then mkA else mkB) (seed * 7 + k)
     let agents : Vector Agent 3 := #v[← make 0, ← make 1, ← make 2]
-    let rec_ ← playDeal agents deal
+    let rec_ ← run agents deal
     if rec_.result.isNone then passed := passed + 1
     let seatsA := [0, 1, 2].filter (fun k => (k == lone) == isA) |>.map seatOf
     let seatsB := [0, 1, 2].filter (fun k => (k == lone) != isA) |>.map seatOf
     a := addGame a rec_ seatsA
     b := addGame b rec_ seatsB
-  return (a, b, passed)
+    games := games.push (rec_, seatsA)
+  return (a, b, passed, games)
 
 /-- Run a duplicate match over `deals` random deals, `parallel` deals at a time. -/
 def runArena (mkA mkB : AgentFactory) (deals seed parallel : Nat)
-    (progress : Nat → ArenaReport → IO Unit := fun _ _ => pure ()) : IO ArenaReport := do
+    (progress : Nat → ArenaReport → IO Unit := fun _ _ => pure ())
+    (run : DealRunner := fun agents deal => playDeal agents deal) : IO ArenaReport := do
   let mut g := Rng.ofSeed seed
   let mut report : ArenaReport := {}
   let mut done := 0
@@ -91,9 +100,9 @@ def runArena (mkA mkB : AgentFactory) (deals seed parallel : Nat)
     for i in [0:n] do
       let (deal, g') := Deal.random g
       g := g'
-      tasks := tasks.push (← IO.asTask (duplicateDeal mkA mkB deal (seed + done + i)))
+      tasks := tasks.push (← IO.asTask (duplicateDeal mkA mkB deal (seed + done + i) run))
     for t in tasks do
-      let (a, b, passed) ← IO.ofExcept t.get
+      let (a, b, passed, games) ← IO.ofExcept t.get
       let perSeat (s : SideStats) := (Float.ofInt s.points) / (max 1 s.seatGames).toFloat
       let diff := perSeat a - perSeat b
       report := { report with
@@ -104,7 +113,8 @@ def runArena (mkA mkB : AgentFactory) (deals seed parallel : Nat)
                declared := report.b.declared + b.declared
                declaredWon := report.b.declaredWon + b.declaredWon }
         diffs := report.diffs.push diff
-        passed := report.passed + passed }
+        passed := report.passed + passed
+        games := report.games ++ games }
     done := done + n
     progress done report
   return report
