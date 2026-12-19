@@ -251,7 +251,9 @@ stdin means the same.
 - The harness gives every answer a time limit (default 10 s; 30 s for the
   start of the program and the handshake). A program that exceeds it is
   killed and restarted for the next request; after five restarts it is given
-  up for the rest of the run.
+  up for the rest of the run. Notifications sent while the program was down
+  are lost, so a restarted program can get requests of tables whose `start`
+  it never saw; the requests carry everything needed to answer them.
 - A missing, late, malformed or invalid answer (illegal card, wrong discard,
   unsupported game type, ...) is counted as a failure and replaced by the
   house agent's answer, so the game goes on. In the open league it counts as
