@@ -130,6 +130,15 @@ jobs:
             exit 1
           fi
 
+      - name: An image with a VOLUME is refused
+        run: |
+          if .lake/build/bin/skat-league conformance --sandbox docker --path tests/volume-image 2> volume.log; then
+            echo "the sandbox accepted an image with a VOLUME"
+            exit 1
+          fi
+          cat volume.log
+          grep -q "VOLUME is not allowed" volume.log
+
       - name: Out-of-memory kills are enforced and reported
         run: |
           .lake/build/bin/skat-league run --sandbox docker --quiet --memory-mb 256 \

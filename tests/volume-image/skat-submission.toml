@@ -1,0 +1,10 @@
+# An image that declares a VOLUME (a writable place despite --read-only); CI
+# checks that the sandbox refuses it after the build.
+name = "volume-image"
+author = "Christian Merten"
+language = "Python 3"
+protocol = 1
+capabilities = ["play"]
+games = ["suit"]
+dockerfile = "Dockerfile"
+run = "python3 -I main.py"
