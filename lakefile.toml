@@ -25,6 +25,7 @@ root = "Bench"
 [[lean_exe]]
 name = "skat-eval"
 root = "Eval"
+
 [[lean_exe]]
 name = "skat-league"
 root = "League"
