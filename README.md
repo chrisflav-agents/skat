@@ -55,8 +55,9 @@ It declares in its handshake
 
 The match leagues are duplicate matches on the same deals (`Skat.Arena`): the submission in each
 seat against two house agents and the house agent in each seat against two copies of the
-submission. The score is the difference of Seeger-Fabian points per seat-game, with its standard
-error. Every result is broken down by game type. For every submission the harness also reports the
+submission. Every seat of every game is played by a fresh process of the submission, so copies of
+it never see each other's hands and no process meets a deal twice. The score is the difference of
+Seeger-Fabian points per seat-game, with its standard error. Every result is broken down by game type. For every submission the harness also reports the
 time per decision (median and 95th percentile), the peak resident memory, the number of invalid
 or missing answers, and the code size (non-blank lines and gzip-compressed bytes of the source).
 
@@ -64,6 +65,12 @@ The **house agent** (`Skat/AI/House.lean`) bids by rules of thumb and plays by p
 information Monte Carlo with 8 worlds per card; it is deterministic for a seed.
 
 ### Submitting
+
+> **Warning.** `skat-league run` and `conformance` execute arbitrary code: the `build` and `run`
+> commands of every submission they are given, including registry entries from other people's
+> repositories; `fetch` (and `run`) check those repositories out. Nothing is sandboxed yet, and
+> network and memory limits are not enforced. Use the harness only in a disposable VM or container
+> without credentials, never on a machine you care about.
 
 Submissions live in their authors' own repositories; this repository only keeps the registry
 [`submissions.toml`](submissions.toml).
@@ -116,19 +123,30 @@ Submissions live in their authors' own repositories; this repository only keeps 
 
 ### Fair play
 
-- No network access while the program runs; the build may fetch dependencies.
+- No network access while the program runs; the build may fetch dependencies. **Not enforced
+  yet.**
 - Time limit: 10 s per answer, 30 s for the start of the program and the handshake. A program
-  that exceeds it is killed and restarted; its answer is replaced by the house agent's and counted
-  as a failure.
-- Memory: at most 2 GiB resident. The peak is measured and reported; from the containerised runs
-  on, it will be enforced.
-- One process, deterministic for the `seed` the harness passes, no reading of files outside the
+  that exceeds it is killed (with everything it started) and restarted; its answer is replaced by
+  the house agent's and counted as a failure. Enforced.
+- Memory: at most 2 GiB resident. The peak is measured and reported. **Not enforced yet.**
+- Every seat of every game is a fresh process. A program must not keep state between tables or
+  share anything with other processes (files, sockets, ...): copies of a submission at one table,
+  or at the same deal in another seating, must not learn about each other. Today only the fresh
+  processes are enforced; the containerised runs must also keep the processes of different seats
+  apart (no shared writable files, no IPC). The open league uses one process for all its
+  positions, which is harmless there: they are fully open.
+- Deterministic for the `seed` the harness passes in `start`, no reading of files outside the
   submission directory, no interference with the harness or other submissions.
-- Submissions are run as untrusted code: today on the maintainer's machine or in CI for the
-  entries of this repository; containerised runs with fixed CPU and memory and no network are
-  planned, together with a static leaderboard page and scheduled tournaments.
+- Submissions are run as untrusted code: today on the maintainer's machine (in a disposable VM)
+  or in CI for the examples of this repository only; containerised runs with fixed CPU and memory,
+  no network and separated seat processes are planned, together with a static leaderboard page and
+  scheduled tournaments.
 
 ### Running the leaderboard
+
+> **Warning.** This builds and runs the code of every registry entry. Run it only in a disposable
+> VM or container (see [Submitting](#submitting)); network and memory limits are not enforced
+> yet.
 
 ```sh
 .lake/build/bin/skat-league run --json results.json --markdown results.md

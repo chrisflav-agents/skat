@@ -27,6 +27,11 @@ commands:
   list          list the registry
   fetch         check out the registry entries at their pinned commits
 
+WARNING: run and conformance execute arbitrary code: the build and run commands of
+the submissions, including registry entries from other people's repositories;
+fetch (and run) check those repositories out. Nothing is sandboxed, and network and
+memory limits are not enforced: use a disposable VM or container without credentials.
+
 options:
   --registry FILE    registry (default submissions.toml)
   --only A,B         only these registry entries
