@@ -29,12 +29,12 @@ build context (`context`, by default the submission directory) to
 there. The build may use the network by design (to fetch dependencies; only
 the containers that play run without it) and is bounded by a time limit.
 
-The harness's base images are pinned by digest and the toolchain installer of
-the Lean image is checked against its SHA-256; the digests of the images are
+The harness's base images are pinned by digest and the elan binary the Lean
+image installs is checked against its SHA-256; the digests of the images are
 recorded with the results. An image is refused if it declares a `VOLUME`
 (Docker would mount a writable anonymous volume there despite `--read-only`),
 and a Dockerfile is refused if it picks its own BuildKit frontend with a
-`# syntax=` directive (the frontend is an image that runs during the build).
+`syntax` directive (the frontend is an image that runs during the build).
 Containers are removed together with their anonymous volumes (`docker rm -f -v`).
 
 Any Docker-compatible command line works as `runtime` (e.g. `podman`); the tests
@@ -74,23 +74,33 @@ deriving Inhabited
 
 /-! ## Base images -/
 
-/-- `elan-init.sh` of elan v4.5.0, by commit, and its SHA-256. -/
-def elanInitUrl : String :=
-  "https://raw.githubusercontent.com/leanprover/elan/36ddaff586712bd1b667caf5ee2a55137eb5a89a/elan-init.sh"
-def elanInitSha256 : String := "a620ff1641616222c8d37c54845492004bb84d6877cdbc944dd65c1aa685bf53"
+/-- The elan release the Lean image installs. -/
+def elanVersion : String := "v4.5.0"
+
+/-- SHA-256 of the elan binary of `elanVersion`, per architecture (`uname -m`). -/
+def elanSha256 : List (String × String) :=
+  [("x86_64", "797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4"),
+   ("aarch64", "bcbd317af7c5b6a14c55cbaa601045f4bd2513ec36ae38cc0764bd894e270695")]
 
 /--
 Commands that install Lean's toolchain manager; `lake` installs the toolchain of
-`lean-toolchain`. The installer is checked against its SHA-256 before it runs.
+`lean-toolchain`. The elan binary of the pinned release is checked against its
+SHA-256 before it runs.
 -/
 def leanSetup : String :=
+  let cases := elanSha256.map fun (a, h) => s!"      {a}) sha={h} ;; \\\n"
   s!"RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git \\
     && rm -rf /var/lib/apt/lists/*
 ENV ELAN_HOME=/opt/elan PATH=/opt/elan/bin:$PATH
-RUN curl -sSfL {elanInitUrl} -o /tmp/elan-init.sh \\
-    && echo '{elanInitSha256}  /tmp/elan-init.sh' | sha256sum -c - \\
-    && sh /tmp/elan-init.sh -y --no-modify-path --default-toolchain none \\
-    && rm /tmp/elan-init.sh && chmod -R a+rX /opt/elan
+RUN arch=\"$(uname -m)\" && case \"$arch\" in \\
+{String.join cases}      *) echo \"no elan binary for $arch\"; exit 1 ;; \\
+    esac \\
+    && curl -sSfL https://github.com/leanprover/elan/releases/download/{elanVersion}/elan-$arch-unknown-linux-gnu.tar.gz \\
+      -o /tmp/elan.tar.gz \\
+    && echo \"$sha  /tmp/elan.tar.gz\" | sha256sum -c - \\
+    && tar -xzf /tmp/elan.tar.gz -C /tmp \\
+    && /tmp/elan-init -y --no-modify-path --default-toolchain none \\
+    && rm /tmp/elan.tar.gz /tmp/elan-init && chmod -R a+rX /opt/elan
 "
 
 /--
@@ -147,16 +157,25 @@ def imageTag (name : String) : String :=
   s!"skat-league/{safe}-{hex}"
 
 /--
-Does a Dockerfile choose its BuildKit frontend (a `# syntax=` parser directive)?
-Matched on any comment line, so a misplaced directive is refused as well.
+Does a Dockerfile choose its BuildKit frontend? BuildKit (`parser.DetectSyntax`)
+drops a byte order mark and a `#!` line, then accepts a `syntax` directive as a
+`#` comment, as a `//` comment, or as the key of a JSON object that is the whole
+file. Refused here: any line that is a `#` or `//` comment starting with
+`syntax =` (in any case, so a misplaced directive is refused as well), and any
+file whose first character is `{`. Byte order marks count as white space.
 -/
 def hasSyntaxDirective (dockerfile : String) : Bool :=
-  dockerfile.splitOn "\n" |>.any fun line =>
-    let l := line.trimAscii.toString.toLower
-    if l.startsWith "#" then
-      let rest := (l.drop 1).trimAscii.toString
-      rest.startsWith "syntax" && ((rest.drop 6).trimAscii.toString).startsWith "="
-    else false
+  let blank (c : Char) := c.isWhitespace || c == '\uFEFF'
+  let trim (s : String) : String := ((s.dropWhile blank).dropEndWhile blank).toString
+  let isDirective (rest : String) :=
+    let rest := trim rest
+    rest.startsWith "syntax" && (trim (rest.drop 6).toString).startsWith "="
+  (trim dockerfile).startsWith "{" ||
+  (dockerfile.splitOn "\n").any (fun line =>
+    let l := (trim line).toLower
+    if l.startsWith "//" then isDirective (l.drop 2).toString
+    else if l.startsWith "#" then isDirective (l.drop 1).toString
+    else false)
 
 /-! ## Running -/
 
@@ -276,7 +295,7 @@ def buildContainer (cfg : SandboxConfig) (m : Manifest) (dir : System.FilePath) 
   match m.dockerfile with
   | some f =>
     if hasSyntaxDirective (← IO.FS.readFile (dir / f)) then
-      throw (IO.userError s!"{f}: a `# syntax=` directive (a BuildKit frontend of its own) is not allowed")
+      throw (IO.userError s!"{f}: a `syntax` directive (a BuildKit frontend of its own) is not allowed")
     if !build then return { config := cfg, image := tag, workdir := none }
     runTimed cfg.runtime #["build", "-t", tag, "-f", (dir / f).toString, context.toString] none
       cfg.buildTimeoutS

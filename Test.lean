@@ -455,6 +455,35 @@ def testRegistry : TestM Unit := do
 def sh (cmd : String) : IO Unit := do
   let _ ← IO.Process.output { cmd := "sh", args := #["-c", cmd] }
 
+/--
+The elan step of the Lean image, run with a fake `uname` and `curl` (which
+returns a tarball with a fake `elan-init`): it installs only a binary with the
+pinned SHA-256, on a known architecture.
+-/
+def testElanSetup : TestM Unit := do
+  let dir ← IO.FS.createTempDir
+  let q := dir.toString.quote
+  sh s!"cd {q} && mkdir bin pkg && printf '#!/bin/sh\\ntouch {q}/ran\\n' > pkg/elan-init && \
+    chmod +x pkg/elan-init && tar -czf fake.tar.gz -C pkg elan-init && \
+    printf '#!/bin/sh\\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && cp {q}/fake.tar.gz \"$2\"; shift; done\\n' > bin/curl && \
+    chmod +x bin/curl && sha256sum fake.tar.gz | cut -d' ' -f1 > fake.sha"
+  let fakeSha := (← IO.FS.readFile (dir / "fake.sha")).trimAscii.toString
+  -- the last RUN of the setup, with its lines joined and its files in `dir`
+  let step := ((Skat.League.leanSetup.splitOn "RUN ").getLast!).replace "\\\n" " " |>.replace "/tmp" dir.toString
+  let run (arch script : String) : IO (UInt32 × Bool) := do
+    sh s!"rm -f {q}/ran && printf '#!/bin/sh\\necho {arch}\\n' > {q}/bin/uname && chmod +x {q}/bin/uname"
+    let path := s!"{(dir / "bin").toString}:/usr/bin:/bin"
+    let out ← IO.Process.output { cmd := "sh", args := #["-c", script], env := #[("PATH", some path)] }
+    return (out.exitCode, ← (dir / "ran").pathExists)
+  let (code, ran) ← run "x86_64" step
+  check "sandbox: an elan binary with another SHA-256 does not run" (code != 0 && !ran)
+  let (code, ran) ← run "mips" step
+  check "sandbox: no elan binary for an unknown architecture" (code != 0 && !ran)
+  let pinned := (Skat.League.elanSha256.lookup "x86_64").getD ""
+  let (_, ran) ← run "x86_64" (step.replace pinned fakeSha)
+  check "sandbox: the elan binary with the pinned SHA-256 runs" ran
+  sh s!"rm -rf {q}"
+
 open Skat.League in
 def testCodeSize : TestM Unit := do
   let dir ← IO.FS.createTempDir
@@ -589,11 +618,19 @@ def testSandbox : TestM Unit := do
   check "sandbox: image tags keep different names apart" (imageTag "a.b" != imageTag "a_b")
   check "sandbox: base images are pinned by digest"
     (baseImages.all fun (_, i, _) => has i ":" && has i "@sha256:" && (i.splitOn "@sha256:")[1]!.length == 64)
-  check "sandbox: the Lean installer is checked" (has leanSetup s!"{elanInitSha256}  /tmp/elan-init.sh' | sha256sum -c -"
-    && !has leanSetup "/master/")
+  check "sandbox: the elan binary is pinned and checked"
+    (has leanSetup s!"/releases/download/{elanVersion}/elan-$arch-unknown-linux-gnu.tar.gz"
+      && has leanSetup "| sha256sum -c -" && !has leanSetup "latest" && !has leanSetup "elan-init.sh"
+      && elanSha256.all fun (a, h) => h.length == 64 && has leanSetup s!"{a}) sha={h} ;;")
   for (f, d) in [("# syntax=docker/dockerfile:1\nFROM x\n", true), ("#SYNTAX = foo/bar\nFROM x\n", true),
-      ("  # syntax=x\n", true), ("FROM x\n# escape=`\nRUN true\n", false), ("FROM x\nRUN echo syntax=1\n", false)] do
+      ("  # syntax=x\n", true), ("FROM x\n# escape=`\nRUN true\n", false), ("FROM x\nRUN echo syntax=1\n", false),
+      ("\uFEFF# syntax=x\nFROM x\n", true), ("\uFEFF\uFEFF  #syntax=x\n", true),
+      ("#!/usr/bin/env docker\n# syntax=x\nFROM x\n", true), ("// syntax=x\nFROM x\n", true),
+      ("\uFEFF//SYNTAX = x\r\nFROM x\r\n", true), ("{\"syntax\": \"x\"}\n", true),
+      ("\uFEFF \n{\"Syntax\": \"x\"}", true), ("FROM x\n// a comment\nRUN true\n", false),
+      ("FROM x\n# syntaxes are fine\n", false), ("FROM x\nRUN echo '{\"syntax\": 1}'\n", false)] do
     check s!"sandbox: syntax directive in {f.quote}" (hasSyntaxDirective f == d)
+  testElanSetup
   match dockerfileFor "python" m.build "sub" with
   | .ok f => check "sandbox: Dockerfile" (has f "FROM python:3.12-slim@sha256:" && has f "WORKDIR /submission/sub"
       && has f "RUN [\"sh\", \"-c\", \"make \\\"x\\\" && echo 'y'\"]") f
