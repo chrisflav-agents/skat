@@ -15,7 +15,18 @@ name: Leaderboard
 on:
   push:
     branches: [master]
+    # not for documentation alone (the site's own fragments do count)
+    paths:
+      - '**'
+      - '!**.md'
+      - '!docs/**'
+      - 'docs/site/**'
   workflow_dispatch:
+    inputs:
+      fresh-history:
+        description: Start a new history instead of adding to the published one
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -79,22 +90,43 @@ jobs:
           name: results
           path: ${{ runner.temp }}/new
 
-      # The history of results lives on the published site; a first deployment
-      # (or an unreachable site) starts a new one.
+      # The history of results lives on the published site. It is never
+      # dropped by accident: a new history starts only if the site has no
+      # runs.json (HTTP 404, the first deployment) or on request
+      # (fresh-history); any other error, and any run file that cannot be
+      # fetched, fails the job.
       - name: Fetch the published results
         env:
           SITE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+          FRESH: ${{ github.event_name == 'workflow_dispatch' && inputs.fresh-history }}
         run: |
+          set -o pipefail
           runs="$RUNNER_TEMP/runs"
           mkdir -p "$runs"
-          if curl -fsSL --retry 3 "$SITE/data/runs.json" -o "$RUNNER_TEMP/runs.json"; then
-            jq -r '.[]' "$RUNNER_TEMP/runs.json" | grep -E '^[A-Za-z0-9][A-Za-z0-9._-]*\.json$' |
-              while read -r f; do
-                curl -fsSL --retry 3 "$SITE/data/runs/$f" -o "$runs/$f" || echo "missing $f"
-              done
+          old=0
+          if [ "$FRESH" = true ]; then
+            echo "fresh-history requested: starting a new history"
           else
-            echo "no published results at $SITE, starting a new history"
+            code=$(curl -sSL --retry 3 -o "$RUNNER_TEMP/runs.json" -w '%{http_code}' "$SITE/data/runs.json") || {
+              echo "cannot reach $SITE/data/runs.json"; exit 1; }
+            case "$code" in
+              200)
+                jq -e 'type == "array" and all(.[]; type == "string")' "$RUNNER_TEMP/runs.json" > /dev/null || {
+                  echo "$SITE/data/runs.json is not a list of file names"; exit 1; }
+                old=$(jq length "$RUNNER_TEMP/runs.json")
+                jq -r '.[]' "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/runs.txt"
+                while read -r f; do
+                  if ! printf '%s\n' "$f" | grep -qE '^[A-Za-z0-9][A-Za-z0-9._-]*\.json$'; then
+                    echo "invalid run file name in runs.json: $f"; exit 1
+                  fi
+                  curl -fsSL --retry 3 "$SITE/data/runs/$f" -o "$runs/$f" || { echo "cannot fetch run $f"; exit 1; }
+                done < "$RUNNER_TEMP/runs.txt"
+                ;;
+              404) echo "no published results at $SITE (404): starting a new history";;
+              *) echo "fetching $SITE/data/runs.json failed with HTTP $code"; exit 1;;
+            esac
           fi
+          echo "$old" > "$RUNNER_TEMP/old-count"
           cp "$RUNNER_TEMP"/new/*.json "$runs/"
           ls "$runs"
 
@@ -102,6 +134,17 @@ jobs:
         run: |
           .lake/build/bin/skat-site --runs "$RUNNER_TEMP/runs" --out "$RUNNER_TEMP/site" \
             --repo "https://github.com/$GITHUB_REPOSITORY"
+
+      # A site with fewer runs than the published one would lose history.
+      - name: The history does not shrink
+        run: |
+          old=$(cat "$RUNNER_TEMP/old-count")
+          new=$(jq length "$RUNNER_TEMP/site/data/runs.json")
+          echo "runs: $old published, $new now"
+          if [ "$new" -lt "$old" ]; then
+            echo "the new site has fewer runs than the published one: not deploying"
+            exit 1
+          fi
 
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
