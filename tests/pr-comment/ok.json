@@ -1,0 +1,5 @@
+{"pr": 7, "head_sha": "abc", "error": false,
+ "conformance": [{"name": "my-engine", "passed": true}, {"name": "bad|name", "passed": false}],
+ "league": {"submissions": [{"name": "my-engine", "error": null, "failures": 0, "oom_kills": 0,
+   "peak_memory_kb": 204800, "leagues": {"open": {"summary": {"correct": 3, "positions": 4}},
+   "play": {"diff": {"mean": 1.234, "stderr": 0.5}}}}]}}

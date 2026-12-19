@@ -26,6 +26,18 @@ jobs:
         with:
           persist-credentials: false
 
+      # Stands in for the results if a later step fails before writing them
+      # (a broken build, a malformed submissions.toml): the comment then says
+      # that the checks could not run.
+      - name: Results in case of an error
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          jq -n --argjson pr "$PR_NUMBER" --arg head_sha "$HEAD_SHA" \
+            '{pr: $pr, head_sha: $head_sha, error: true}' > "$RUNNER_TEMP/out/results.json"
+
       - name: Registry of the base branch
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -38,7 +50,7 @@ jobs:
           build-args: skat-league
           test: false
 
-      # The results go into results.json, numbers and pass/fail only; the
+      # The results replace results.json, numbers and pass/fail only; the
       # comment is written from it by the trusted workflow, never from text of
       # this run.
       - name: Conformance and leagues of the changed entries
@@ -68,7 +80,8 @@ jobs:
           jq -n --argjson pr "$PR_NUMBER" --arg head_sha "$HEAD_SHA" \
             --slurpfile conformance "$RUNNER_TEMP/conformance.jsonl" \
             --slurpfile league "$RUNNER_TEMP/league.json" \
-            '{pr: $pr, head_sha: $head_sha, conformance: $conformance, league: $league[0]}' > "$out/results.json"
+            '{pr: $pr, head_sha: $head_sha, error: false, conformance: $conformance, league: $league[0]}' \
+            > "$out/results.json"
           exit $failed
 
       - name: Remove the containers

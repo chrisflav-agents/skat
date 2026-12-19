@@ -80,8 +80,13 @@ jobs:
           def open: if . != null then "\(at(["summary", "correct"]) | num)/\(at(["summary", "positions"]) | num)" else "–" end;
           def row: "| " + join(" | ") + " |";
           "### Skat engine leaderboard: checks of the submission\n",
+          if at(["error"]) != false then
+            "The checks could not run (for example, the harness did not build or `submissions.toml` " +
+            "could not be read). See the run for details."
+          else
           (at(["conformance"]) | arr) as $c |
-          if ($c | length) == 0 then "No new or changed registry entries."
+          if ($c | length) == 0 then
+            (if at(["league"]) | type == "object" then "No conformance results." else "No new or changed registry entries." end)
           else
             (["Submission", "Conformance"] | row), "| --- | --- |",
             ($c[] | [(at(["name"]) | name), (if at(["passed"]) == true then "passed" else "**failed**" end)] | row)
@@ -97,6 +102,7 @@ jobs:
                (at(["leagues", "open"]) | open), (at(["leagues", "play"]) | diff),
                (at(["leagues", "bidding"]) | diff), (at(["leagues", "full"]) | diff)] | row)
           else empty end)
+          end
           JQ
             echo
             echo "Checks: $CONCLUSION ([run]($RUN_URL)), commit $HEAD_SHA."

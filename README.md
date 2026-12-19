@@ -187,7 +187,7 @@ is still the best place to run other people's code.
 ### CI and security
 
 - **`ci.yml`** (every push and pull request, `contents: read`): build, tests (including the site
-  generator on `tests/site/runs`, the fetch of the published history and the container path of the harness against the mock
+  generator on `tests/site/runs`, the fetch of the published history, the pull request comment (`tests/pr-comment`) and the container path of the harness against the mock
   `tests/mock-docker/docker`), conformance and a smoke run of the examples, and a job with real
   Docker that runs the examples, `tests/sandbox-probe` and `tests/memory-hog` in the sandbox.
 - **`leaderboard.yml`** (every push to `master`, and by hand): the `league` job runs every
@@ -205,7 +205,8 @@ is still the best place to run other people's code.
   are also kept as a workflow artifact for 90 days.
 - **`submission-pr.yml`** (pull requests that change `submissions.toml`): finds the added and
   bumped entries (`skat-league changed --base`), runs the conformance suite and short leagues for
-  them in the sandbox and uploads the results as `results.json`. It runs untrusted code, so it uses
+  them in the sandbox and uploads the results as `results.json` (if a step fails before that,
+  a `results.json` with `error: true`, shown as a fixed message). It runs untrusted code, so it uses
   `pull_request` (never `pull_request_target`) with a read-only token and no secrets.
 - **`submission-pr-comment.yml`** (`workflow_run` after the above): posts the results as a
   comment on the pull request. It has `pull-requests: write` but never checks out or runs code
