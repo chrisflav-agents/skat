@@ -202,7 +202,9 @@ is still the best place to run other people's code.
   `actions/deploy-pages`. The history of results lives on the published site itself
   (`data/runs.json`, `data/runs/*.json`, fetched before every build): CI never needs a token
   that can write to the repository, and every run's JSON stays downloadable. Each run's results
-  are also kept as a workflow artifact for 90 days.
+  are also kept as a workflow artifact for 90 days. Runs never overlap: a run waits for the one in progress. While
+  one waits, a newer push replaces it (GitHub keeps at most one pending run per concurrency group),
+  so that commit is never run on its own; the next run includes its changes anyway.
 - **`submission-pr.yml`** (pull requests that change `submissions.toml`): finds the added and
   bumped entries (`skat-league changed --base`), runs the conformance suite and short leagues for
   them in the sandbox and uploads the results as `results.json` (if a step fails before that,
