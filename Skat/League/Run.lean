@@ -20,6 +20,12 @@ against the house agent: every deal is played six times, the submission in
 each seat against two house agents and the house agent in each seat against
 two copies of the submission. The score is the difference of Seeger-Fabian
 points per seat-game.
+
+In the match leagues every seat of every game is played by a fresh process
+(`seatAgent`): two copies of the submission defending together must not see
+each other's hands, and a process that saw a deal must not meet it again in
+another seating. The open league has no hidden information, so one process
+answers all its positions.
 -/
 
 namespace Skat.League
@@ -183,17 +189,14 @@ def restrict (hello : Hello) (p : Pattern) : Option Pattern :=
   if kinds.isEmpty then none else some { p with kinds }
 
 /-- Run one match league; `league` is `play`, `bidding` or `full`. -/
-def runMatch (c : Client) (hello : Hello) (cfg : Config) (league : String) : IO Json := do
+def runMatch (sub : Submission) (hello : Hello) (cfg : Config) (league : String) : IO Json := do
   let tally ← Tally.new
-  let counter ← IO.mkRef (0 : Nat)
   let bidding := league != "play"
   let play := league != "bidding"
   let mkHouse : AgentFactory := houseAgent
   let mkSub : AgentFactory := fun seed => do
-    let house ← houseAgent seed
-    let t ← counter.modifyGet fun n => (n, n + 1)
-    remoteAgent c hello tally s!"{league}-{t}" seed house bidding play
-  let before := (← c.times.get).size
+    seatAgent sub hello tally seed (← houseAgent seed) bidding play
+  let before := (← sub.stats.times.get).size
   let progress (name : String) (done : Nat) (r : ArenaReport) : IO Unit :=
     IO.eprintln s!"  {league} {name}: {done} deals, diff {round2 (ArenaReport.mean r.diffs)}"
   let mut fields : List (String × Json) := []
@@ -218,7 +221,8 @@ def runMatch (c : Client) (hello : Hello) (cfg : Config) (league : String) : IO 
   else
     let r ← runArena mkSub mkHouse cfg.deals cfg.seed cfg.parallel (progress "deals")
     fields := arenaJson r ++ [("by_game", declaredByGame r)]
-  let times := (← c.times.get).extract before
+  sub.closeAll
+  let times := (← sub.stats.times.get).extract before
   let bidTimes := times.filterMap fun (ty, ns) => if ty == "play" then none else some ns
   let playTimes := times.filterMap fun (ty, ns) => if ty == "play" then some ns else none
   let invalid ← tally.invalid.get

@@ -1,19 +1,33 @@
 import Std.Sync.Mutex
+import Std.Internal.UV.Timer
 import Skat.Protocol
 
 /-!
 # Talking to a submission
 
 A `Client` runs a submission as a child process (`sh -c RUN` in its directory,
-in its own process group) and exchanges protocol messages with it. Requests are
-strictly sequential: the harness sends one request and waits for the answer
-with the same `id`. A watchdog thread kills the process group when an answer
-takes longer than the timeout; a dead or killed submission is started again
-(with a new handshake) for the next request, up to `maxRestarts` times.
+in its own session and process group) and exchanges protocol messages with it.
+Requests are strictly sequential: the harness sends one request and waits for
+the answer with the same `id`.
+
+Every exchange (writing the request and reading the answer) runs in a task of
+its own, so a program that neither reads nor writes, or keeps its stdout open
+after being killed, cannot block the harness: the harness stops waiting at the
+deadline, whatever the task is doing. Answer lines are read byte by byte up to
+`maxLineBytes`. A program that misses a deadline, sends a longer line, an answer
+that is not JSON or one with the wrong `id` is stopped, so that the next
+request starts it again (with a new handshake) in a known state, up to
+`maxRestarts` times.
+
+Stopping a program sends `SIGTERM` to its process group, waits a short grace
+period and then sends `SIGKILL` to the group and to every process that
+descends from it or carries its marker in the environment (which catches
+descendants that left the group with `setsid`), and reaps it.
 
 Every answer is timed (wall clock from writing the request to reading the
 answer), and the peak resident memory (`VmHWM` on Linux) of the process and
-its children is sampled before the process stops.
+its children is sampled before the process stops. The counters of all
+processes of one submission are kept together in `Stats`.
 -/
 
 namespace Skat.League
@@ -72,6 +86,10 @@ structure Limits where
   /-- Time for any other answer. -/
   requestMs : Nat := 10000
   maxRestarts : Nat := 5
+  /-- Longest accepted answer line. -/
+  maxLineBytes : Nat := 1024 * 1024
+  /-- Time between `SIGTERM` and `SIGKILL` when a program is stopped. -/
+  graceMs : Nat := 200
   /-- Pass the submission's stderr through (else discard it). -/
   stderr : Bool := true
 deriving Inhabited
@@ -80,7 +98,11 @@ private structure Proc where
   stdin : IO.FS.Handle
   stdout : IO.FS.Handle
   pid : UInt32
-  kill : IO Unit
+  /-- Value of `markerVar` in the environment of the process. -/
+  marker : String
+  /-- Signal the process group: `SIGKILL` if the argument is `true`, else `SIGTERM`. -/
+  signal : Bool → IO Unit
+  tryWait : IO (Option UInt32)
   wait : IO UInt32
 
 /-- Peak resident memory (kB) of a process and its direct children, if known. -/
@@ -103,72 +125,189 @@ def peakMemoryKb (pid : UInt32) : IO Nat := do
   catch _ => pure ()
   return best
 
-structure Client where
-  label : String
-  cmd : Command
-  limits : Limits
-  proc : IO.Ref (Option Proc)
-  hello : IO.Ref (Option Hello)
-  nextId : IO.Ref Nat
-  /-- Deadline (monotonic ns) of the pending request, 0 if none. -/
-  deadline : IO.Ref Nat
-  timedOut : IO.Ref Bool
-  restarts : IO.Ref Nat
-  /-- Set when the submission failed for good; requests fail at once. -/
-  broken : IO.Ref (Option String)
+/-- The descendants of a process (children, grandchildren, ...), as far as `/proc` shows them. -/
+partial def descendants (pid : UInt32) : IO (Array UInt32) := do
+  let mut out := #[]
+  try
+    for t in ← System.FilePath.readDir s!"/proc/{pid}/task" do
+      let kids ← IO.FS.readFile (t.path / "children")
+      for k in kids.splitOn " " do
+        if let some n := k.trimAscii.toString.toNat? then
+          out := out.push n.toUInt32
+          out := out ++ (← descendants n.toUInt32)
+  catch _ => pure ()
+  return out
+
+/-- Environment variable that marks a submission's process and everything it starts. -/
+def markerVar : String := "SKAT_LEAGUE_PROCESS"
+
+/-- Does a `/proc/PID/environ` dump contain the entry `entry`? -/
+def hasEnvEntry (env entry : ByteArray) : Bool := Id.run do
+  let mut start := 0
+  for i in [0:env.size + 1] do
+    if i == env.size || env[i]! == 0 then
+      if (env.extract start i).data == entry.data then return true
+      start := i + 1
+  return false
+
+/-- The processes (of this user) whose environment holds `markerVar=marker`. -/
+def markedProcesses (marker : String) : IO (Array UInt32) := do
+  let entry := s!"{markerVar}={marker}".toUTF8
+  let mut out := #[]
+  for e in ← (try System.FilePath.readDir "/proc" catch _ => pure #[]) do
+    let some n := e.fileName.toNat? | continue
+    let env ← try IO.FS.readBinFile (e.path / "environ") catch _ => pure .empty
+    if hasEnvEntry env entry then out := out.push n.toUInt32
+  return out
+
+/-- Send `SIGKILL` to some processes; errors (e.g. processes that are gone) are ignored. -/
+def killProcesses (pids : Array UInt32) : IO Unit := do
+  if pids.isEmpty then return
+  try
+    let args := #["-c", "kill -KILL \"$@\" 2>/dev/null", "sh"] ++ pids.map toString
+    let _ ← IO.Process.output { cmd := "sh", args }
+  catch _ => pure ()
+
+/-- A random identifier of 16 hex digits. -/
+def randomId : IO String := do
+  let bytes ← IO.getRandomBytes 8
+  return String.join (bytes.toList.map fun b =>
+    let d := Nat.toDigits 16 b.toNat
+    String.ofList (if d.length == 1 then '0' :: d else d))
+
+open Std.Internal.UV in
+/--
+Run `act` in a task of its own and wait for it at most `ms` milliseconds; `none`
+if it did not finish in time. The task is left running then; the caller stops
+the process it waits for.
+-/
+def bounded {α : Type} (ms : Nat) (act : IO α) : IO (Option (Except IO.Error α)) := do
+  let task ← IO.asTask (prio := .dedicated) act
+  let timer ← Timer.mk ms.toUInt64 false
+  let fired ← timer.next
+  let res ← IO.waitAny [task.map (sync := true) some, fired.result?.map (sync := true) fun _ => none]
+  timer.stop
+  return res
+
+/--
+Read one line of at most `cap` bytes (without the line end). Bytes are read one
+at a time: reading more could wait for bytes the program never sends.
+-/
+def readLineCapped (h : IO.FS.Handle) (cap : Nat) : IO (Except String String) := do
+  let mut acc := ByteArray.empty
+  repeat
+    let b ← h.read 1
+    if b.isEmpty then return .error "the submission exited"
+    let x := b[0]!
+    if x == 10 then
+      return match String.fromUTF8? acc with
+        | some s => .ok s
+        | none => .error "the answer is not UTF-8"
+    if acc.size ≥ cap then return .error s!"the answer is longer than {cap} bytes"
+    acc := acc.push x
+  return .error "the submission exited"
+
+/-- Counters of all the processes of one submission. -/
+structure Stats where
   /-- Time of every answer: request type and nanoseconds. -/
   times : IO.Ref (Array (String × Nat))
   /-- Every failed request: type and reason. -/
   failures : IO.Ref (Array (String × String))
   peakKb : IO.Ref Nat
   transcript : Option IO.FS.Handle
+  transcriptLock : Std.Mutex Unit
+
+def Stats.new (transcript : Option System.FilePath := none) : IO Stats := do
+  return { times := ← IO.mkRef #[], failures := ← IO.mkRef #[], peakKb := ← IO.mkRef 0
+           transcript := ← transcript.mapM fun f => IO.FS.Handle.mk f .write
+           transcriptLock := ← Std.Mutex.new () }
+
+structure Client where
+  /-- Names the process in transcripts. -/
+  label : String
+  cmd : Command
+  limits : Limits
+  stats : Stats
+  proc : IO.Ref (Option Proc)
+  hello : IO.Ref (Option Hello)
+  nextId : IO.Ref Nat
+  restarts : IO.Ref Nat
+  /-- Set when the submission failed for good; requests fail at once. -/
+  broken : IO.Ref (Option String)
   lock : Std.Mutex Unit
   closed : IO.Ref Bool
 
 namespace Client
 
+def times (c : Client) : IO.Ref (Array (String × Nat)) := c.stats.times
+def failures (c : Client) : IO.Ref (Array (String × String)) := c.stats.failures
+def peakKb (c : Client) : IO.Ref Nat := c.stats.peakKb
+
 private def log (c : Client) (dir : String) (req : String) (line : String) : IO Unit := do
-  if let some h := c.transcript then
+  if let some h := c.stats.transcript then
     let msg := match Json.parse line with
       | .ok j => j
       | .error _ => Json.str line
-    h.putStrLn (Json.mkObj [("dir", Json.str dir), ("request", Json.str req), ("message", msg)]).compress
-    h.flush
+    let entry := Json.mkObj [("process", Json.str c.label), ("dir", Json.str dir),
+      ("request", Json.str req), ("message", msg)]
+    c.stats.transcriptLock.atomically do
+      h.putStrLn entry.compress
+      h.flush
+
+/--
+Stop a process for good: `SIGTERM` to its group, a short grace period, then
+`SIGKILL` to the group, to its descendants and to every process with its
+marker, and reap it.
+-/
+private def terminate (c : Client) (p : Proc) : IO Unit := do
+  let kb ← peakMemoryKb p.pid
+  c.peakKb.modify (max · kb)
+  let kids ← descendants p.pid
+  if (← p.tryWait).isNone then
+    try p.signal false catch _ => pure ()
+    let _ ← bounded c.limits.graceMs p.wait
+  try p.signal true catch _ => pure ()
+  killProcesses (kids ++ (← markedProcesses p.marker))
+  let _ ← try p.wait catch _ => pure 0
 
 private def stop (c : Client) : IO Unit := do
   if let some p ← c.proc.get then
-    c.peakKb.modify (max · 0)
-    let kb ← peakMemoryKb p.pid
-    c.peakKb.modify (max · kb)
-    p.kill
     c.proc.set none
+    c.terminate p
 
 private def spawn (c : Client) : IO Proc := do
+  let marker ← randomId
   let child ← IO.Process.spawn
     { cmd := "sh", args := #["-c", c.cmd.run], cwd := c.cmd.dir, setsid := true
+      env := #[(markerVar, some marker)]
       stdin := .piped, stdout := .piped, stderr := if c.limits.stderr then .inherit else .null }
   let (stdin, child) ← child.takeStdin
-  return { stdin, stdout := child.stdout, pid := child.pid
-           kill := child.kill, wait := child.wait }
+  return { stdin, stdout := child.stdout, pid := child.pid, marker
+           signal := fun force => child.kill force, tryWait := child.tryWait, wait := child.wait }
 
-/-- Write a line and read the answer line, killing the process after `ms`. -/
+/--
+Write a line and read the answer line, giving up after `ms` milliseconds (the
+deadline covers the write too: a program that does not read blocks it).
+-/
 private def exchange (c : Client) (p : Proc) (req line : String) (ms : Nat) :
     IO (Except String (String × Nat)) := do
   c.log "to" req line
-  try
-    p.stdin.putStrLn line
-    p.stdin.flush
-  catch _ => return .error "the submission is not running"
+  let cap := c.limits.maxLineBytes
   let start ← IO.monoNanosNow
-  c.timedOut.set false
-  c.deadline.set (start + ms * 1000000)
-  let answer ← try p.stdout.getLine catch _ => pure ""
-  c.deadline.set 0
+  let res ← bounded ms do
+    try
+      p.stdin.putStrLn line
+      p.stdin.flush
+    catch _ => return .error "the submission is not running"
+    readLineCapped p.stdout cap
   let elapsed := (← IO.monoNanosNow) - start
-  if ← c.timedOut.get then return .error s!"no answer within {ms} ms"
-  if answer.isEmpty then return .error "the submission exited"
-  c.log "from" req answer.trimAscii.toString
-  return .ok (answer, elapsed)
+  match res with
+  | none => return .error s!"no answer within {ms} ms"
+  | some (.error e) => return .error s!"cannot read the answer: {e}"
+  | some (.ok (.error e)) => return .error e
+  | some (.ok (.ok answer)) =>
+    c.log "from" req answer.trimAscii.toString
+    return .ok (answer, elapsed)
 
 private def handshake (c : Client) (p : Proc) : IO (Except String Hello) := do
   let line := (Json.mkObj [("type", "hello"), ("id", Lean.toJson (0 : Nat)),
@@ -183,6 +322,7 @@ private def handshake (c : Client) (p : Proc) : IO (Except String Hello) := do
 /-- The running process, started (with a handshake) if needed. -/
 private def ensure (c : Client) : IO (Except String Proc) := do
   if let some e ← c.broken.get then return .error e
+  if ← c.closed.get then return .error "the submission was closed"
   if let some p ← c.proc.get then return .ok p
   if (← c.hello.get).isSome then
     let n ← c.restarts.get
@@ -203,47 +343,33 @@ private def ensure (c : Client) : IO (Except String Proc) := do
     if (← c.hello.get).isNone then c.hello.set (some h)
     return .ok p
 
-private partial def watchdog (c : Client) : IO Unit := do
-  while !(← c.closed.get) do
-    IO.sleep 20
-    let d ← c.deadline.get
-    if d != 0 && (← IO.monoNanosNow) > d then
-      c.timedOut.set true
-      c.deadline.set 0
-      if let some p ← c.proc.get then
-        let kb ← peakMemoryKb p.pid
-        c.peakKb.modify (max · kb)
-        p.kill
-
-/-- Start a submission and perform the handshake. -/
-def start (label : String) (cmd : Command) (limits : Limits)
-    (transcript : Option System.FilePath := none) : IO (Client × Except String Hello) := do
-  let transcript ← transcript.mapM fun f => IO.FS.Handle.mk f .write
+/-- Start a submission and perform the handshake; `stats` collects its counters. -/
+def start (label : String) (cmd : Command) (limits : Limits) (stats : Stats) :
+    IO (Client × Except String Hello) := do
   let c : Client :=
-    { label, cmd, limits, proc := ← IO.mkRef none, hello := ← IO.mkRef none
-      nextId := ← IO.mkRef 1, deadline := ← IO.mkRef 0, timedOut := ← IO.mkRef false
-      restarts := ← IO.mkRef 0, broken := ← IO.mkRef none, times := ← IO.mkRef #[]
-      failures := ← IO.mkRef #[], peakKb := ← IO.mkRef 0, transcript
+    { label, cmd, limits, stats, proc := ← IO.mkRef none, hello := ← IO.mkRef none
+      nextId := ← IO.mkRef 1, restarts := ← IO.mkRef 0, broken := ← IO.mkRef none
       lock := ← Std.Mutex.new (), closed := ← IO.mkRef false }
-  let _ ← IO.asTask (prio := .dedicated) c.watchdog
-  match ← c.ensure with
+  match ← c.lock.atomically c.ensure with
   | .ok _ => return (c, .ok (← c.hello.get).get!)
   | .error e => return (c, .error e)
 
-/-- Send a notification (no answer expected). -/
+/-- Send a notification (no answer expected); a program that does not take it is stopped. -/
 def notify (c : Client) (j : Json) : IO Unit := c.lock.atomically do
   let some p ← c.proc.get | return
   let line := j.compress
   c.log "to" ((str? j "type").getD "") line
-  try
+  let res ← bounded c.limits.requestMs do
     p.stdin.putStrLn line
     p.stdin.flush
-  catch _ => c.stop
+  unless res matches some (.ok ()) do c.stop
 
 /--
 Send a request (`type` plus `fields`) and return the answer object. Timeouts, a
 dead process, malformed answers and `error` answers are failures; they are
-recorded and returned as errors.
+recorded and returned as errors. After a malformed answer (not JSON, wrong `id`)
+the process is stopped: it is out of step with the harness, and the next request
+starts it again.
 -/
 def request (c : Client) (ty : String) (fields : List (String × Json)) : IO (Except String Json) :=
   c.lock.atomically do
@@ -260,36 +386,37 @@ def request (c : Client) (ty : String) (fields : List (String × Json)) : IO (Ex
         | .ok (answer, ns) =>
           c.times.modify (·.push (ty, ns))
           match Json.parse answer with
-          | .error _ => pure (.error "the answer is not JSON")
+          | .error _ =>
+            c.stop
+            pure (.error "the answer is not JSON")
           | .ok j =>
-            if nat? j "id" != some id then pure (.error s!"the answer has not id {id}")
+            if nat? j "id" != some id then
+              c.stop
+              pure (.error s!"the answer has not id {id}")
             else if let some e := str? j "error" then pure (.error s!"error: {e}")
             else pure (.ok j)
     if let .error e := res then c.failures.modify (·.push (ty, e))
     return res
 
-/-- Say goodbye and stop the process; returns whether it exited by itself in time. -/
+/--
+Say goodbye and stop the process (and everything it started); returns whether
+it exited by itself within two seconds. Closing twice does nothing.
+-/
 def close (c : Client) : IO Bool := c.lock.atomically do
+  if ← c.closed.get then return true
   c.closed.set true
   let some p ← c.proc.get | return true
+  c.proc.set none
   let kb ← peakMemoryKb p.pid
   c.peakKb.modify (max · kb)
   c.log "to" "bye" "{\"type\":\"bye\"}"
-  try
+  let start ← IO.monoMsNow
+  let _ ← bounded 2000 do
     p.stdin.putStrLn "{\"type\":\"bye\"}"
     p.stdin.flush
-  catch _ => pure ()
-  -- give it two seconds to exit
-  let waiter ← IO.asTask (prio := .dedicated) p.wait
-  let mut exited := false
-  for _ in [0:100] do
-    if ← IO.hasFinished waiter then
-      exited := true
-      break
-    IO.sleep 20
-  p.kill
-  c.proc.set none
-  if let some h := c.transcript then h.flush
+  let left := 2000 - min 2000 ((← IO.monoMsNow) - start)
+  let exited := (← bounded left p.wait) matches some (.ok _)
+  c.terminate p
   return exited
 
 end Client

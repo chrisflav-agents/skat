@@ -1,5 +1,6 @@
 import Skat
 import Skat.League.Manifest
+import Skat.League.Client
 
 open Skat Skat.Solver
 
@@ -440,6 +441,86 @@ def testRegistry : TestM Unit := do
   check "registry needs a GitHub repo" (bad s!"repo = \"https://example.com/o/r\"\nrev = \"{sha}\"")
   check "registry needs one source" (bad s!"path = \"x\"\nrepo = \"https://github.com/o/r\"\nrev = \"{sha}\"")
 
+/-- Run a shell command, ignoring its output. -/
+def sh (cmd : String) : IO Unit := do
+  let _ ← IO.Process.output { cmd := "sh", args := #["-c", cmd] }
+
+/-- A submission written in `sh`, in a temporary directory. -/
+def shSubmission (body : String) : IO Skat.League.Command := do
+  let dir ← IO.FS.createTempDir
+  IO.FS.writeFile (dir / "main.sh") (
+    "hello() { printf '{\"id\":%s,\"protocol\":1,\"name\":\"t\",\"capabilities\":[\"play\"],\"games\":[\"suit\"]}\\n' \"$1\"; }\n" ++
+    "idof() { printf '%s' \"$1\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p'; }\n" ++ body)
+  return { run := "sh main.sh", dir }
+
+/-- Is the process with this id gone (or a zombie)? -/
+def processGone (pid : String) : IO Bool := do
+  try
+    let s ← IO.FS.readFile s!"/proc/{pid}/status"
+    return (s.splitOn "\n").any fun l => l.startsWith "State:" && (l.splitOn "Z").length > 1
+  catch _ => return true
+
+open Skat.League in
+def testClient : TestM Unit := do
+  let limits : Limits := { helloMs := 3000, requestMs := 300, graceMs := 100, maxLineBytes := 1000 }
+  -- a stray line before the first answer: the harness restarts the process to resynchronise
+  let stray ← shSubmission "while IFS= read -r line; do
+  case \"$line\" in *bye*) exit 0;; esac
+  id=$(idof \"$line\"); [ -z \"$id\" ] && continue
+  case \"$line\" in *'\"hello\"'*) hello \"$id\"; continue;; esac
+  [ -e strayed ] || { touch strayed; echo 'stray line'; }
+  printf '{\"id\":%s,\"ok\":true}\\n' \"$id\"
+done"
+  let (c, hello) ← Client.start "stray" stray limits (← Stats.new)
+  check "client: handshake" (hello matches .ok _)
+  let r1 ← c.request "x" []
+  let r2 ← c.request "x" []
+  check "client: a stray line is a failure" (r1 matches .error _)
+  check "client: the next request is answered after a restart" (r2 matches .ok _) (match r2 with | .error e => e | .ok j => j.compress)
+  check "client: exits after bye" (← c.close)
+  -- an answer line over the limit
+  let long ← shSubmission "while IFS= read -r line; do
+  case \"$line\" in *bye*) exit 0;; esac
+  id=$(idof \"$line\"); [ -z \"$id\" ] && continue
+  case \"$line\" in *'\"hello\"'*) hello \"$id\"; continue;; esac
+  head -c 5000 /dev/zero | tr '\\0' 'a'; echo
+done"
+  let (c, _) ← Client.start "long" long limits (← Stats.new)
+  let r ← c.request "x" []
+  check "client: a long line is a failure" (match r with | .error e => (e.splitOn "longer").length > 1 | _ => false)
+  let _ ← c.close
+  -- ignores SIGTERM, never answers, and leaves a descendant in a session of its own that keeps
+  -- stdout open
+  let hang ← shSubmission "trap '' TERM
+while IFS= read -r line; do
+  id=$(idof \"$line\"); [ -z \"$id\" ] && continue
+  case \"$line\" in *'\"hello\"'*) hello \"$id\"; continue;; esac
+  setsid sh -c 'echo $$ > escaped.pid; trap \"\" TERM; while :; do sleep 1; done' &
+  while :; do sleep 1; done
+done"
+  let (c, _) ← Client.start "hang" hang limits (← Stats.new)
+  let start ← IO.monoMsNow
+  let r ← c.request "x" []
+  let ms := (← IO.monoMsNow) - start
+  check "client: a hanging submission times out" (match r with | .error e => e.startsWith "no answer" | _ => false)
+  check "client: the timeout is kept" (ms < 2000) s!"{ms} ms"
+  let pid := ((← IO.FS.readFile (hang.dir / "escaped.pid")).trimAscii.toString)
+  check "client: escaped descendants are killed" (← processGone pid) pid
+  let start ← IO.monoMsNow
+  let _ ← c.close
+  check "client: close returns" ((← IO.monoMsNow) - start < 5000)
+  -- does not read its input: writes block
+  let deaf ← shSubmission "IFS= read -r line; hello \"$(idof \"$line\")\"
+while :; do sleep 1; done"
+  let (c, _) ← Client.start "deaf" deaf limits (← Stats.new)
+  let start ← IO.monoMsNow
+  c.notify (Lean.Json.mkObj [("type", "x"), ("pad", Lean.Json.str (String.ofList (List.replicate 1000000 'a')))])
+  let r ← c.request "x" []
+  let ms := (← IO.monoMsNow) - start
+  check "client: blocked writes time out" ((r matches .error _) && ms < 3000) s!"{ms} ms"
+  let _ ← c.close
+  for cmd in [stray, long, hang, deaf] do sh s!"rm -rf {cmd.dir.toString.quote}"
+
 def main : IO UInt32 := do
   let ((), t) ← (do
     testRules
@@ -452,6 +533,7 @@ def main : IO UInt32 := do
     testFeatures
     testNetworks
     testProtocol
-    testRegistry).run {}
+    testRegistry
+    testClient).run {}
   IO.println s!"{t.passed} passed, {t.failed} failed"
   return if t.failed == 0 then 0 else 1
