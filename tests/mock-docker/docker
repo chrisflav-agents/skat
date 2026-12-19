@@ -2,7 +2,8 @@
 # A stand-in for `docker` in tests (no daemon needed): `build` remembers the
 # context of an image, `run` starts `sh -c RUN` as a local process in that
 # context (the working directory /submission/X maps to CONTEXT/X), `kill`,
-# `inspect` and `rm` act on that process. Every call is appended to
+# `inspect` and `rm` act on that process. `image inspect` reports the volumes
+# of the image's Dockerfile (`VOLUME` lines) and an id. Every call is appended to
 # $MOCK_DOCKER_STATE/calls (one line per call, arguments separated by spaces).
 # MOCK_DOCKER_BUILD_SLEEP=N makes every build take N seconds;
 # MOCK_DOCKER_OOM=1 makes `inspect` report an out-of-memory kill.
@@ -22,7 +23,8 @@ case "$cmd" in
         *) ctx=$1; shift;;
       esac
     done
-    [ "$file" = - ] && cat > "$state/images/$(key "$tag").Dockerfile"
+    if [ "$file" = - ]; then cat > "$state/images/$(key "$tag").Dockerfile"
+    else cp "$file" "$state/images/$(key "$tag").Dockerfile"; fi
     sleep "${MOCK_DOCKER_BUILD_SLEEP:-0}"
     (cd "$ctx" && pwd) > "$state/images/$(key "$tag")"
     ;;
@@ -58,8 +60,27 @@ case "$cmd" in
     if [ "${MOCK_DOCKER_OOM:-0}" = 1 ]; then echo true; else echo false; fi
     ;;
   rm)
-    [ "$1" = -f ] && shift
+    while [ "$1" = -f ] || [ "$1" = -v ]; do shift; done
     rm -f "$state/containers/$1"
+    ;;
+  image)
+    sub=$1; shift
+    case "$sub" in
+      inspect)
+        [ "$1" = --format ] || { echo "mock docker: image inspect needs --format" >&2; exit 1; }
+        f="$state/images/$(key "$3").Dockerfile"
+        [ -f "$f" ] || exit 1
+        case "$2" in
+          *Volumes*)
+            if grep -qi '^[[:space:]]*VOLUME' "$f"; then echo '{"/data":{}}'; else echo null; fi;;
+          *Id*) echo "sha256:mock$(key "$3")";;
+          *) echo "mock docker: unsupported format $2" >&2; exit 1;;
+        esac;;
+      rm)
+        [ "$1" = -f ] && shift
+        rm -f "$state/images/$(key "$1")" "$state/images/$(key "$1").Dockerfile";;
+      *) echo "mock docker: unsupported command image $sub" >&2; exit 1;;
+    esac
     ;;
   *) echo "mock docker: unsupported command $cmd" >&2; exit 1;;
 esac

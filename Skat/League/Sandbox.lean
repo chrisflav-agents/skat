@@ -26,8 +26,16 @@ The image is built from the submission's own `Dockerfile` (`dockerfile` in
 image of its allow-list (`image`, or guessed from `language`): it copies the
 build context (`context`, by default the submission directory) to
 `/submission`, runs `build` in the submission directory and starts `run`
-there. The build may use the network (to fetch dependencies) and is bounded by
-a time limit.
+there. The build may use the network by design (to fetch dependencies; only
+the containers that play run without it) and is bounded by a time limit.
+
+The harness's base images are pinned by digest and the toolchain installer of
+the Lean image is checked against its SHA-256; the digests of the images are
+recorded with the results. An image is refused if it declares a `VOLUME`
+(Docker would mount a writable anonymous volume there despite `--read-only`),
+and a Dockerfile is refused if it picks its own BuildKit frontend with a
+`# syntax=` directive (the frontend is an image that runs during the build).
+Containers are removed together with their anonymous volumes (`docker rm -f -v`).
 
 Any Docker-compatible command line works as `runtime` (e.g. `podman`); the tests
 use a mock.
@@ -58,29 +66,48 @@ structure Container where
   image : String
   /-- Working directory in the container; `none` keeps the image's `WORKDIR`. -/
   workdir : Option String
+  /-- Id of the built image (`sha256:...`); empty if unknown or not built. -/
+  imageId : String := ""
+  /-- The pinned base image of the harness's Dockerfile; `none` for the submission's own Dockerfile. -/
+  base : Option String := none
 deriving Inhabited
 
 /-! ## Base images -/
 
-/-- Commands that install Lean's toolchain manager; `lake` installs the toolchain of `lean-toolchain`. -/
+/-- `elan-init.sh` of elan v4.5.0, by commit, and its SHA-256. -/
+def elanInitUrl : String :=
+  "https://raw.githubusercontent.com/leanprover/elan/36ddaff586712bd1b667caf5ee2a55137eb5a89a/elan-init.sh"
+def elanInitSha256 : String := "a620ff1641616222c8d37c54845492004bb84d6877cdbc944dd65c1aa685bf53"
+
+/--
+Commands that install Lean's toolchain manager; `lake` installs the toolchain of
+`lean-toolchain`. The installer is checked against its SHA-256 before it runs.
+-/
 def leanSetup : String :=
-  "RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git \\
+  s!"RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git \\
     && rm -rf /var/lib/apt/lists/*
 ENV ELAN_HOME=/opt/elan PATH=/opt/elan/bin:$PATH
-RUN curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \\
-    | sh -s -- -y --no-modify-path --default-toolchain none && chmod -R a+rX /opt/elan
+RUN curl -sSfL {elanInitUrl} -o /tmp/elan-init.sh \\
+    && echo '{elanInitSha256}  /tmp/elan-init.sh' | sha256sum -c - \\
+    && sh /tmp/elan-init.sh -y --no-modify-path --default-toolchain none \\
+    && rm /tmp/elan-init.sh && chmod -R a+rX /opt/elan
 "
 
-/-- The allow-list of base images: name, image, extra Dockerfile lines. -/
+/--
+The allow-list of base images: name, image (`name:tag@sha256:digest`, the digest
+of the multi-platform index), extra Dockerfile lines.
+-/
 def baseImages : List (String × String × String) :=
-  [("python", "python:3.12-slim", ""),
-   ("lean", "debian:bookworm-slim", leanSetup),
-   ("rust", "rust:1.83-slim", ""),
-   ("c", "gcc:14", ""),
-   ("cpp", "gcc:14", ""),
-   ("haskell", "haskell:9.6", ""),
-   ("go", "golang:1.23", ""),
-   ("java", "eclipse-temurin:21-jdk", "")]
+  [("python", "python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14", ""),
+   ("lean", "debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c",
+     leanSetup),
+   ("rust", "rust:1.83-slim@sha256:540c902e99c384163b688bbd8b5b8520e94e7731b27f7bd0eaa56ae1960627ab", ""),
+   ("c", "gcc:14@sha256:88d9a01a358648badc61610626de8e576d67aaa619f013159442fdb304cac595", ""),
+   ("cpp", "gcc:14@sha256:88d9a01a358648badc61610626de8e576d67aaa619f013159442fdb304cac595", ""),
+   ("haskell", "haskell:9.6@sha256:adba20678db75a4ef90b943bc05520cb20d30837e81f7446e20817f9dcca09a7", ""),
+   ("go", "golang:1.23@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0", ""),
+   ("java", "eclipse-temurin:21-jdk@sha256:a23dfdaf46f0fed2a5332565fe504fc02cfe0149ca68f6a58722ab96020cf68d",
+     "")]
 
 /-- The base image a manifest asks for: `image`, else a guess from `language`. -/
 def baseImageOf (m : Manifest) : Except String String := do
@@ -108,15 +135,32 @@ def dockerfileFor (base : String) (build : Option String) (rel : String) : Excep
   return s!"FROM {image}\n{setup}COPY . /submission\nWORKDIR {dir}\n{buildLine}" ++
     "RUN chmod -R a+rX /submission\n"
 
-/-- Docker image names are lower case: `skat-league/NAME-HASH`. -/
+/--
+The image of a submission: `skat-league/NAME-HASH`, with `NAME` lower case and
+every character other than `a-z`, `0-9` and `-` replaced by `-`; the hash of the
+exact name keeps different names apart.
+-/
 def imageTag (name : String) : String :=
   let h := (hash name).toNat % (16 ^ 8)
   let hex := String.ofList (Nat.toDigits 16 h)
-  s!"skat-league/{name.toLower}-{hex}"
+  let safe := name.toLower.map fun c => if c.isLower || c.isDigit || c == '-' then c else '-'
+  s!"skat-league/{safe}-{hex}"
+
+/--
+Does a Dockerfile choose its BuildKit frontend (a `# syntax=` parser directive)?
+Matched on any comment line, so a misplaced directive is refused as well.
+-/
+def hasSyntaxDirective (dockerfile : String) : Bool :=
+  dockerfile.splitOn "\n" |>.any fun line =>
+    let l := line.trimAscii.toString.toLower
+    if l.startsWith "#" then
+      let rest := (l.drop 1).trimAscii.toString
+      rest.startsWith "syntax" && ((rest.drop 6).trimAscii.toString).startsWith "="
+    else false
 
 /-! ## Running -/
 
-/-- Label of every container the harness starts (`docker rm -f $(docker ps -aq --filter label=skat-league)`). -/
+/-- Label of every container the harness starts (`docker rm -f -v $(docker ps -aq --filter label=skat-league)`). -/
 def containerLabel : String := "skat-league"
 
 /--
@@ -165,8 +209,9 @@ def containerPeakKb (cidfile : System.FilePath) : IO Nat := do
 /-! ## Building -/
 
 /--
-Run a program, killing it (and its process group) after `timeoutS` seconds;
-`stdin` is written to its standard input.
+Run a program, killing it with `SIGKILL` after `timeoutS` seconds; `stdin` is
+written to its standard input. Only the process itself is signalled, not its
+process group or its children.
 -/
 def runTimed (cmd : String) (args : Array String) (dir : Option System.FilePath) (timeoutS : Nat)
     (stdin : String := "") (quiet : Bool := false) : IO Unit := do
@@ -200,32 +245,53 @@ def relativeTo (base dir : System.FilePath) : IO (Option String) := do
   return (d.dropPrefix? b').map (·.toString)
 
 /--
+Check a freshly built image: it must not declare a `VOLUME` (an anonymous volume
+would be a writable place despite `--read-only`, and outlive the container).
+Returns the id of the image.
+-/
+def checkImage (cfg : SandboxConfig) (tag : String) : IO String := do
+  let some vols ← runtimeOutput cfg #["image", "inspect", "--format", "{{json .Config.Volumes}}", tag]
+    | throw (IO.userError s!"cannot inspect the image {tag}")
+  let vols := vols.trimAscii.toString
+  if vols != "null" then
+    let _ ← runtimeOutput cfg #["image", "rm", "-f", tag]
+    throw (IO.userError s!"the image declares volumes {vols}: VOLUME is not allowed")
+  let some id ← runtimeOutput cfg #["image", "inspect", "--format", "{{.Id}}", tag]
+    | throw (IO.userError s!"cannot inspect the image {tag}")
+  return id.trimAscii.toString
+
+/--
 Build the image of a submission in `dir` and return how to run it. `isLocal`
 allows a context or Dockerfile outside the directory (for the examples of this
-repository); `build := false` only works out the image name.
+repository); `build := false` only works out the image name. The image is
+named after `name` (the registry's name of the submission).
 -/
 def buildContainer (cfg : SandboxConfig) (m : Manifest) (dir : System.FilePath) (isLocal : Bool)
-    (build : Bool := true) : IO Container := do
+    (build : Bool := true) (name : String := m.name) : IO Container := do
   for p in [m.context] ++ m.dockerfile.toList do
     if !isLocal && !(← staysInside dir p) then
       throw (IO.userError s!"{p} leaves the submission directory")
   let context := dir / m.context
-  let tag := imageTag m.name
+  let tag := imageTag name
   match m.dockerfile with
   | some f =>
-    if build then
-      runTimed cfg.runtime #["build", "-t", tag, "-f", (dir / f).toString, context.toString] none
-        cfg.buildTimeoutS
-    return { config := cfg, image := tag, workdir := none }
+    if hasSyntaxDirective (← IO.FS.readFile (dir / f)) then
+      throw (IO.userError s!"{f}: a `# syntax=` directive (a BuildKit frontend of its own) is not allowed")
+    if !build then return { config := cfg, image := tag, workdir := none }
+    runTimed cfg.runtime #["build", "-t", tag, "-f", (dir / f).toString, context.toString] none
+      cfg.buildTimeoutS
+    return { config := cfg, image := tag, workdir := none, imageId := ← checkImage cfg tag }
   | none =>
     let base ← IO.ofExcept (baseImageOf m)
     let some rel ← relativeTo context dir
       | throw (IO.userError s!"the submission directory is not inside its context {m.context}")
     let file ← IO.ofExcept (dockerfileFor base m.build rel)
-    if build then
-      runTimed cfg.runtime #["build", "-t", tag, "-f", "-", context.toString] none cfg.buildTimeoutS
-        (stdin := file)
     let workdir := if rel.isEmpty then "/submission" else s!"/submission/{rel}"
-    return { config := cfg, image := tag, workdir := some workdir }
+    let baseImage := (baseImages.find? (·.1 == base)).map (·.2.1)
+    let ct : Container := { config := cfg, image := tag, workdir := some workdir, base := baseImage }
+    if !build then return ct
+    runTimed cfg.runtime #["build", "-t", tag, "-f", "-", context.toString] none cfg.buildTimeoutS
+      (stdin := file)
+    return { ct with imageId := ← checkImage cfg tag }
 
 end Skat.League

@@ -52,7 +52,7 @@ jobs:
         if: always()
         run: |
           left=$(docker ps -aq --filter label=skat-league)
-          if [ -n "$left" ]; then docker rm -f $left; fi
+          if [ -n "$left" ]; then docker rm -f -v $left; fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
