@@ -1,15 +1,3 @@
-*
-
-!*.*
-!*/
-!LICENSE
-!lean-toolchain
-
-*.hi
-*.o
-*.prof
-*.hp
-
-# ignore stack work files
-.stack-work/
-stack.yaml.lock
+/.lake/
+__pycache__/
+*.pyc
