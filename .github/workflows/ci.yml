@@ -16,6 +16,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # the submissions run below must not find a token in .git/config
+          persist-credentials: false
 
       # `lake build` (all executables) and `lake test` (skat-test)
       - uses: leanprover/lean-action@24581d74d674803a25a81b10b059c5c0cdd344c6 # v1.6.2
@@ -49,8 +52,21 @@ jobs:
             exit 1
           fi
 
+      # Only the submissions of this repository: CI never runs code of the
+      # remote registry entries.
       - name: League smoke run
         run: |
           .lake/build/bin/skat-league run --no-build --positions 3 --deals 1 \
+            --path examples/reference-solver --path examples/house --path examples/random-python \
             --json results.json --markdown results.md
           cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      # The results depend on the seed only, not on how many deals run at once.
+      - name: Results do not depend on --parallel
+        run: |
+          for p in 1 3; do
+            .lake/build/bin/skat-league run --no-build --quiet --leagues play,full \
+              --games suit,null --deals 3 --parallel "$p" \
+              --path examples/house --path examples/random-python --json "parallel-$p.json" > /dev/null
+          done
+          python3 -I scripts/compare_results.py parallel-1.json parallel-3.json
