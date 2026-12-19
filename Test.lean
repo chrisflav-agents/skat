@@ -583,9 +583,19 @@ def testSandbox : TestM Unit := do
   check "sandbox: image must be on the allow-list"
     ((baseImageOf { m with image := some "ubuntu:latest" }).toOption.isNone)
   check "sandbox: image tags are lower case" (imageTag "My.Engine" == (imageTag "My.Engine").toLower
-    && (imageTag "My.Engine").startsWith "skat-league/my.engine-")
+    && (imageTag "My.Engine").startsWith "skat-league/my-engine-")
+  check "sandbox: image tags have only a-z, 0-9 and -"
+    (((imageTag "A_b.C-9").drop "skat-league/".length).all fun c => c.isLower || c.isDigit || c == '-')
+  check "sandbox: image tags keep different names apart" (imageTag "a.b" != imageTag "a_b")
+  check "sandbox: base images are pinned by digest"
+    (baseImages.all fun (_, i, _) => has i ":" && has i "@sha256:" && (i.splitOn "@sha256:")[1]!.length == 64)
+  check "sandbox: the Lean installer is checked" (has leanSetup s!"{elanInitSha256}  /tmp/elan-init.sh' | sha256sum -c -"
+    && !has leanSetup "/master/")
+  for (f, d) in [("# syntax=docker/dockerfile:1\nFROM x\n", true), ("#SYNTAX = foo/bar\nFROM x\n", true),
+      ("  # syntax=x\n", true), ("FROM x\n# escape=`\nRUN true\n", false), ("FROM x\nRUN echo syntax=1\n", false)] do
+    check s!"sandbox: syntax directive in {f.quote}" (hasSyntaxDirective f == d)
   match dockerfileFor "python" m.build "sub" with
-  | .ok f => check "sandbox: Dockerfile" (has f "FROM python:3.12-slim" && has f "WORKDIR /submission/sub"
+  | .ok f => check "sandbox: Dockerfile" (has f "FROM python:3.12-slim@sha256:" && has f "WORKDIR /submission/sub"
       && has f "RUN [\"sh\", \"-c\", \"make \\\"x\\\" && echo 'y'\"]") f
   | .error e => check "sandbox: Dockerfile" false e
   let r ← (buildContainer {} { m with context := "../.." } "." false (build := false)).toBaseIO
@@ -611,6 +621,19 @@ done"
   let ct ← buildContainer cfg m echo.dir false
   let calls : IO String := IO.FS.readFile (state / "calls")
   check "sandbox: builds the image" (has (← calls) s!"build -t {imageTag m.name} -f -")
+  check "sandbox: the image id is recorded" (ct.imageId.startsWith "sha256:" && ct.base.isSome)
+  -- an image with a VOLUME is refused
+  IO.FS.writeFile (echo.dir / "Dockerfile") "FROM scratch\nVOLUME /data\n"
+  let r ← (buildContainer cfg { m with dockerfile := some "Dockerfile" } echo.dir false (name := "vol")).toBaseIO
+  check "sandbox: an image with a VOLUME is refused"
+    (match r with | .error e => has (toString e) "VOLUME" | _ => false)
+  IO.FS.writeFile (echo.dir / "Dockerfile") "FROM scratch\n"
+  let r ← (buildContainer cfg { m with dockerfile := some "Dockerfile" } echo.dir false (name := "novol")).toBaseIO
+  check "sandbox: an image without a VOLUME is accepted" (r matches .ok _)
+  IO.FS.writeFile (echo.dir / "Dockerfile") "# syntax=evil/frontend\nFROM scratch\n"
+  let r ← (buildContainer cfg { m with dockerfile := some "Dockerfile" } echo.dir false (name := "syn")).toBaseIO
+  check "sandbox: a Dockerfile with its own frontend is refused" (r matches .error _)
+  IO.FS.removeFile (echo.dir / "Dockerfile")
   let limits : Limits := { helloMs := 3000, requestMs := 300, graceMs := 100, stderr := false }
   let cmd : Command := { echo with container := some ct }
   let (c, hello) ← Client.start "c" cmd limits (← Stats.new)
@@ -620,7 +643,7 @@ done"
   let r ← c.request "hang" []
   check "sandbox: a hanging container times out" (match r with | .error e => e.startsWith "no answer" | _ => false)
   check "sandbox: the container is stopped with docker kill" (has (← calls) "kill --signal KILL skat-league-")
-  check "sandbox: the container is removed" (has (← calls) "rm -f skat-league-")
+  check "sandbox: the container is removed with its volumes" (has (← calls) "rm -f -v skat-league-")
   check "sandbox: restarted after the timeout" ((← c.request "x" []) matches .ok _)
   check "sandbox: exits after bye" (← c.close)
   let left ← System.FilePath.readDir (state / "containers")
@@ -641,6 +664,10 @@ done"
   let r ← (buildContainer slow m echo.dir false).toBaseIO
   let ms := (← IO.monoMsNow) - start
   check "sandbox: the build time limit" ((r matches .error _) && ms < 3000) s!"{ms} ms"
+  -- the manifest of a registry entry carries the entry's name
+  check "registry name: same name" (checkRegistryName (some "My.Engine") m matches .ok _)
+  check "registry name: another name is refused" (checkRegistryName (some "other") m matches .error _)
+  check "registry name: no check for --path" (checkRegistryName none m matches .ok _)
   sh s!"rm -rf {state.toString.quote} {echo.dir.toString.quote}"
 
 open Skat.League Site in
