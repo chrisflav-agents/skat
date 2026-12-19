@@ -81,13 +81,16 @@ def parseOptions : List String → Options → Except String Options
 
 /-- A submission to run: its directory, whether it belongs to this repository, its source. -/
 structure Target where
+  name : String
   dir : System.FilePath
   isLocal : Bool
   source : Json
+  /-- Why the submission could not be checked out. -/
+  error : Option String := none
 
 def targets (o : Options) : IO (Array Target) := do
   if !o.paths.isEmpty then
-    return o.paths.map fun (p : String) => { dir := p, isLocal := true, source := Json.mkObj [("path", Json.str p)] }
+    return o.paths.map fun (p : String) => { name := p, dir := p, isLocal := true, source := Json.mkObj [("path", Json.str p)] }
   let entries ← match parseRegistry (← IO.FS.readFile o.registry) with
     | .ok es => pure es
     | .error e => throw (IO.userError s!"{o.registry}: {e}")
@@ -96,11 +99,14 @@ def targets (o : Options) : IO (Array Target) := do
     if !entries.any (·.name == n) then throw (IO.userError s!"no registry entry {n}")
   let root ← IO.currentDir
   entries.mapM fun e => do
-    let dir ← entryDir root o.cache e
     let source := match e.source with
       | .path p => Json.mkObj [("path", Json.str p)]
       | .repo url rev => Json.mkObj [("repo", Json.str url), ("rev", Json.str rev)]
-    return { dir, isLocal := e.source matches .path _, source }
+    let isLocal := e.source matches .path _
+    try
+      return { name := e.name, dir := ← entryDir root o.cache e, isLocal, source }
+    catch err =>
+      return { name := e.name, dir := ".", isLocal, source, error := some (toString err) }
 
 /-! ## Markdown -/
 
@@ -145,7 +151,9 @@ def markdown (res : Json) (cfg : Config) : String := Id.run do
        (match get s ["peak_memory_kb"] with
         | .num n => toString ((n.toFloat / 1024.0).round.toUInt64)
         | _ => "–"),
-       fmt (get s ["failures"])])
+       match get s ["error"] with
+       | .str e => s!"did not run: {(e.replace "|" "/").replace "\n" " "}"
+       | _ => fmt (get s ["failures"])])
   let inLeague (l : String) := subs.filter fun s => get s ["leagues", l] != .null
   let openSubs := inLeague "open"
   if !openSubs.isEmpty then
@@ -238,7 +246,14 @@ def runCmd (o : Options) : IO UInt32 := do
     return g
   let mut subs := #[]
   for t in ts do
-    subs := subs.push (← runOne o t graded)
+    let failed (e : String) : IO Json := do
+      IO.eprintln s!"== {t.name}: {e}"
+      return Json.mkObj [("name", Json.str t.name), ("source", t.source), ("error", Json.str e),
+        ("capabilities", Json.arr #[]), ("games", Json.arr #[])]
+    let r ← match t.error with
+      | some e => failed e
+      | none => try runOne o t graded catch e => failed (toString e)
+    subs := subs.push r
   let res := Json.mkObj [("protocol", Lean.toJson version), ("lean", Json.str Lean.versionString),
     ("config", Json.mkObj [("leagues", Lean.toJson o.cfg.leagues), ("games", Lean.toJson o.cfg.games),
       ("positions", Lean.toJson o.cfg.positions), ("deals", Lean.toJson o.cfg.deals),
@@ -257,6 +272,7 @@ def conformanceCmd (o : Options) : IO UInt32 := do
   let m ← loadManifest t.dir
   if o.build then
     if let some b := m.build then shell b t.dir
+  if let some e := t.error then throw (IO.userError e)
   let ok ← conformance { run := m.run, dir := t.dir } o.cfg.limits (some m) o.transcript
   return if ok then 0 else 1
 
