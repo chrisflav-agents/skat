@@ -108,7 +108,8 @@ def conformance (cmd : Command) (limits : Limits) (manifest : Option Manifest)
       let seat := seatOf t
       let table := s!"conformance-bidding-{t}"
       let base := [("table", Json.str table), ("seat", Lean.toJson seat.val)]
-      c.notify (Json.mkObj ([("type", Json.str "start"), ("hand", cardsJson deal.hands[seat])] ++ base))
+      c.notify (Json.mkObj ([("type", Json.str "start"), ("hand", cardsJson deal.hands[seat]),
+        ("seed", Lean.toJson (seed + t))] ++ base))
       let view : AuctionView := { seat, hand := deal.hands[seat], history := #v[0, 18, 0] }
       let ask (ty : String) (fields : List (String × Json)) (ok : Json → Bool) : IO (Option Json) := do
         match ← c.request ty (base ++ fields) with

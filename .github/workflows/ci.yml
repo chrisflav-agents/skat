@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# Read-only: the build and every dependency it fetches hold no token that can
+# write. Actions are pinned by commit.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # `lake build` (all executables) and `lake test` (skat-test)
+      - uses: leanprover/lean-action@24581d74d674803a25a81b10b059c5c0cdd344c6 # v1.6.2
+        with:
+          test: true
+
+      - name: Install jsonschema
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install jsonschema==4.26.0
+
+      # Every example submission passes the conformance suite, and every
+      # message exchanged on the way matches the JSON Schema.
+      - name: Conformance of the example submissions
+        run: |
+          mkdir -p "$RUNNER_TEMP/transcripts"
+          for d in examples/*/; do
+            name=$(basename "$d")
+            echo "::group::$name"
+            .lake/build/bin/skat-league conformance --no-build --path "$d" \
+              --transcript "$RUNNER_TEMP/transcripts/$name.jsonl"
+            echo "::endgroup::"
+          done
+          "$RUNNER_TEMP/venv/bin/python" -I scripts/check_transcript.py "$RUNNER_TEMP"/transcripts/*.jsonl
+
+      # The suite must also notice a submission that breaks the protocol.
+      - name: Conformance fails on a broken submission
+        run: |
+          if .lake/build/bin/skat-league conformance --no-build --path tests/broken-submission; then
+            echo "the conformance suite accepted tests/broken-submission"
+            exit 1
+          fi
+
+      - name: League smoke run
+        run: |
+          .lake/build/bin/skat-league run --no-build --positions 3 --deals 1 \
+            --json results.json --markdown results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
