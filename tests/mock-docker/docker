@@ -1,0 +1,65 @@
+#!/bin/sh
+# A stand-in for `docker` in tests (no daemon needed): `build` remembers the
+# context of an image, `run` starts `sh -c RUN` as a local process in that
+# context (the working directory /submission/X maps to CONTEXT/X), `kill`,
+# `inspect` and `rm` act on that process. Every call is appended to
+# $MOCK_DOCKER_STATE/calls (one line per call, arguments separated by spaces).
+# MOCK_DOCKER_BUILD_SLEEP=N makes every build take N seconds;
+# MOCK_DOCKER_OOM=1 makes `inspect` report an out-of-memory kill.
+set -eu
+state=${MOCK_DOCKER_STATE:-${TMPDIR:-/tmp}/mock-docker}
+mkdir -p "$state/images" "$state/containers"
+echo "$*" >> "$state/calls"
+key() { printf '%s' "$1" | tr '/:' '__'; }
+cmd=$1; shift
+case "$cmd" in
+  build)
+    tag= file= ctx=
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -t) tag=$2; shift 2;;
+        -f) file=$2; shift 2;;
+        *) ctx=$1; shift;;
+      esac
+    done
+    [ "$file" = - ] && cat > "$state/images/$(key "$tag").Dockerfile"
+    sleep "${MOCK_DOCKER_BUILD_SLEEP:-0}"
+    (cd "$ctx" && pwd) > "$state/images/$(key "$tag")"
+    ;;
+  run)
+    name= workdir=/submission cidfile=
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -i|--read-only) shift;;
+        --name) name=$2; shift 2;;
+        --workdir) workdir=$2; shift 2;;
+        --cidfile) cidfile=$2; shift 2;;
+        --entrypoint) shift 2; break;;
+        -*) shift 2;;
+        *) break;;
+      esac
+    done
+    image=$1; shift
+    [ -f "$state/images/$(key "$image")" ] || { echo "mock docker: no image $image" >&2; exit 125; }
+    ctx=$(cat "$state/images/$(key "$image")")
+    [ -n "$cidfile" ] && echo "mock$$" > "$cidfile"
+    echo $$ > "$state/containers/$name"
+    cd "$ctx${workdir#/submission}"
+    exec sh "$@"
+    ;;
+  kill)
+    sig=KILL
+    [ "$1" = --signal ] && { sig=$2; shift 2; }
+    pid=$(cat "$state/containers/$1" 2>/dev/null) || exit 1
+    kill -s "$sig" -- "-$pid" 2>/dev/null || kill -s "$sig" "$pid" 2>/dev/null || true
+    ;;
+  inspect)
+    [ -f "$state/containers/$4" ] || exit 1
+    if [ "${MOCK_DOCKER_OOM:-0}" = 1 ]; then echo true; else echo false; fi
+    ;;
+  rm)
+    [ "$1" = -f ] && shift
+    rm -f "$state/containers/$1"
+    ;;
+  *) echo "mock docker: unsupported command $cmd" >&2; exit 1;;
+esac

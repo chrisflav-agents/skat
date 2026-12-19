@@ -7,6 +7,7 @@ capabilities = ["bidding", "play"]
 games = ["suit", "grand", "null"]
 build = "cd ../.. && lake build skat-house"
 run = "../../.lake/build/bin/skat-house"
+context = "../.."
 code = ["House.lean", "../../Skat/AI/House.lean", "../../Skat/AI/Simple.lean",
         "../../Skat/AI/Heuristics.lean", "../../Skat/AI/Pimc.lean", "../../Skat/Solver.lean",
         "../../Skat/Sdk.lean"]

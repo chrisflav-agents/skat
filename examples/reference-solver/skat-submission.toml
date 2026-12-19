@@ -8,4 +8,5 @@ games = ["suit", "grand", "null"]
 build = "cd ../.. && lake build reference-solver"
 run = "../../.lake/build/bin/reference-solver"
 # the wrapper and the solver it uses
+context = "../.."
 code = ["ReferenceSolver.lean", "../../Skat/Solver.lean", "../../Skat/Sdk.lean"]

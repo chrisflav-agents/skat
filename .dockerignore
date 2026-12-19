@@ -1,0 +1,8 @@
+# Build context of the in-repo examples (context = "../.." in their
+# skat-submission.toml): the image builds everything itself.
+.git
+.lake
+.league
+data
+site
+*.json.tmp
