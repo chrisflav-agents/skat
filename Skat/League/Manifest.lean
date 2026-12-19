@@ -236,6 +236,16 @@ def Manifest.parse (text : String) : Except String Manifest := do
            image := t.str? "image", dockerfile := t.str? "dockerfile"
            context := (t.str? "context").getD "." }
 
+/--
+The manifest of a registry entry must give the entry's name: results, images
+and the website are keyed by it, so a submission cannot pass itself off as
+another one.
+-/
+def checkRegistryName (registryName : Option String) (m : Manifest) : Except String Unit := do
+  if let some n := registryName then
+    if m.name != n then
+      throw s!"skat-submission.toml: name {m.name.quote} differs from the registry entry {n.quote}"
+
 def manifestFile : String := "skat-submission.toml"
 
 def loadManifest (dir : System.FilePath) : IO Manifest := do

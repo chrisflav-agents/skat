@@ -125,6 +125,17 @@ structure Target where
   source : Json
   /-- Why the submission could not be checked out. -/
   error : Option String := none
+  /-- The name of the registry entry; `none` for `--path`. -/
+  registryName : Option String := none
+
+/--
+The manifest of a target. For a registry entry its name must be the entry's,
+and the registry's name is the one used for the image, the results and the site.
+-/
+def Target.manifest (t : Target) : IO Manifest := do
+  let m ← loadManifest t.dir
+  IO.ofExcept (checkRegistryName t.registryName m)
+  return { m with name := t.registryName.getD m.name }
 
 def targets (o : Options) : IO (Array Target) := do
   if !o.paths.isEmpty then
@@ -142,9 +153,11 @@ def targets (o : Options) : IO (Array Target) := do
       | .repo url rev => Json.mkObj [("repo", Json.str url), ("rev", Json.str rev)]
     let isLocal := e.source matches .path _
     try
-      return { name := e.name, dir := ← entryDir root o.cache e, isLocal, source }
+      return { name := e.name, dir := ← entryDir root o.cache e, isLocal, source
+               registryName := some e.name }
     catch err =>
-      return { name := e.name, dir := ".", isLocal, source, error := some (toString err) }
+      return { name := e.name, dir := ".", isLocal, source, error := some (toString err)
+               registryName := some e.name }
 
 /-! ## Markdown -/
 
@@ -251,8 +264,16 @@ def prepare (o : Options) (m : Manifest) (t : Target) : IO Command := do
       runTimed "sh" #["-c", b] t.dir o.sandboxCfg.buildTimeoutS
   return { run := m.run, dir := t.dir }
 
+/-- The image a submission ran in: tag, id and pinned base image. -/
+def imageJson (cmd : Command) : List (String × Json) :=
+  match cmd.container with
+  | some ct => [("image", Json.mkObj [("tag", Json.str ct.image),
+      ("id", if ct.imageId.isEmpty then .null else Json.str ct.imageId),
+      ("base", match ct.base with | some b => Json.str b | none => .null)])]
+  | none => []
+
 def runOne (o : Options) (t : Target) (graded : IO (Array Graded)) : IO Json := do
-  let m ← loadManifest t.dir
+  let m ← t.manifest
   IO.eprintln s!"== {m.name} ({t.dir})"
   let t0 ← IO.monoMsNow
   let cmd ← prepare o m t
@@ -269,7 +290,7 @@ def runOne (o : Options) (t : Target) (graded : IO (Array Graded)) : IO Json := 
     [("name", Json.str m.name), ("author", Json.str m.author), ("language", Json.str m.language),
      ("source", t.source), ("build_seconds", Lean.toJson (buildMs / 1000)),
      ("code", Json.mkObj [("files", Lean.toJson code.files), ("lines", Lean.toJson code.lines),
-       ("gzip_bytes", Lean.toJson code.gzipBytes)])]
+       ("gzip_bytes", Lean.toJson code.gzipBytes)])] ++ imageJson cmd
   match hello with
   | .error e =>
     IO.eprintln s!"  handshake failed: {e}"
@@ -361,7 +382,7 @@ def conformanceCmd (o : Options) : IO UInt32 := do
   let some t := ts[0]? | throw (IO.userError "conformance needs --path DIR or --only NAME")
   if ts.size > 1 then throw (IO.userError "conformance runs one submission at a time")
   if let some e := t.error then throw (IO.userError e)
-  let m ← loadManifest t.dir
+  let m ← t.manifest
   let cmd ← prepare o m t
   let ok ← conformance cmd o.cfg.limits (some m) o.transcript
   return if ok then 0 else 1
