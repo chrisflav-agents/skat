@@ -152,6 +152,6 @@ jobs:
           left=$(docker ps -aq --filter label=skat-league)
           if [ -n "$left" ]; then
             docker ps -a --filter label=skat-league
-            docker rm -f $left
+            docker rm -f -v $left
             exit 1
           fi

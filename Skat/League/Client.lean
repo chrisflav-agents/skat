@@ -317,7 +317,7 @@ private def spawnContainer (c : Client) (ct : Container) (marker : String) : IO 
     if force then try child.kill (force := true) catch _ => pure ()
   let cleanup : IO Bool := do
     let oom ← runtimeOutput cfg #["inspect", "--format", "{{.State.OOMKilled}}", name]
-    let _ ← runtimeOutput cfg #["rm", "-f", name]
+    let _ ← runtimeOutput cfg #["rm", "-f", "-v", name]
     try IO.FS.removeFile cidfile catch _ => pure ()
     return oom.any (·.trimAscii.toString == "true")
   return { stdin, stdout := child.stdout, pid := child.pid, marker, signal
