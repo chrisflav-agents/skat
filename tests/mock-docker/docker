@@ -54,7 +54,7 @@ case "$cmd" in
     kill -s "$sig" -- "-$pid" 2>/dev/null || kill -s "$sig" "$pid" 2>/dev/null || true
     ;;
   inspect)
-    [ -f "$state/containers/$4" ] || exit 1
+    [ -f "$state/containers/$3" ] || exit 1
     if [ "${MOCK_DOCKER_OOM:-0}" = 1 ]; then echo true; else echo false; fi
     ;;
   rm)

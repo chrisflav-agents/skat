@@ -1,6 +1,7 @@
 import Skat
 import Skat.League.Manifest
 import Skat.League.Client
+import Skat.League.Site
 
 open Skat Skat.Solver
 
@@ -551,6 +552,137 @@ while :; do sleep 1; done"
   let _ ← c.close
   for cmd in [stray, long, hang, deaf] do sh s!"rm -rf {cmd.dir.toString.quote}"
 
+/-- Does `s` contain `t`? -/
+def has (s t : String) : Bool := (s.splitOn t).length > 1
+
+open Skat.League in
+def testSandbox : TestM Unit := do
+  let ct : Container := { config := {}, image := "skat-league/x-1", workdir := some "/submission/a" }
+  let args := runArgs ct "skat-league-n" "/tmp/n.cid" "m" "python3 main.py"
+  let pair (a b : String) : Bool := Id.run do
+    for i in [0:args.size - 1] do
+      if args[i]! == a && args[i + 1]! == b then return true
+    return false
+  for (a, b) in [("--network", "none"), ("--cap-drop", "ALL"), ("--security-opt", "no-new-privileges"),
+      ("--user", "65534:65534"), ("--memory", "2048m"), ("--memory-swap", "2048m"),
+      ("--pids-limit", "256"), ("--cpus", "1"), ("--tmpfs", "/tmp:rw,nosuid,nodev,size=256m"),
+      ("--entrypoint", "sh"), ("--workdir", "/submission/a"), ("--cidfile", "/tmp/n.cid")] do
+    check s!"sandbox: docker run {a} {b}" (pair a b) (" ".intercalate args.toList)
+  check "sandbox: read-only root" (args.contains "--read-only")
+  check "sandbox: no privileged flags"
+    (!args.any fun a => a == "--privileged" || has a "seccomp" || has a "unconfined" || a == "--network=host")
+  check "sandbox: image, then the run command" (args.toList.drop (args.size - 3) == ["skat-league/x-1", "-c", "python3 main.py"])
+  let m : Manifest := { name := "My.Engine", author := "a", language := "Python 3", protocol := 1
+                        capabilities := #["play"], games := #["suit"], build := some "make \"x\" && echo 'y'"
+                        run := "sh main.sh", code := #["."] }
+  for (lang, img) in [("Python 3", some "python"), ("python3", some "python"), ("Lean 4", some "lean"),
+      ("C++", some "cpp"), ("C", some "c"), ("Go", some "go"), ("Rust", some "rust"),
+      ("Haskell", some "haskell"), ("Java", some "java"), ("Brainfuck", none), ("Coq", none)] do
+    check s!"sandbox: base image of {lang}" ((baseImageOf { m with language := lang }).toOption == img)
+  check "sandbox: image must be on the allow-list"
+    ((baseImageOf { m with image := some "ubuntu:latest" }).toOption.isNone)
+  check "sandbox: image tags are lower case" (imageTag "My.Engine" == (imageTag "My.Engine").toLower
+    && (imageTag "My.Engine").startsWith "skat-league/my.engine-")
+  match dockerfileFor "python" m.build "sub" with
+  | .ok f => check "sandbox: Dockerfile" (has f "FROM python:3.12-slim" && has f "WORKDIR /submission/sub"
+      && has f "RUN [\"sh\", \"-c\", \"make \\\"x\\\" && echo 'y'\"]") f
+  | .error e => check "sandbox: Dockerfile" false e
+  let r ← (buildContainer {} { m with context := "../.." } "." false (build := false)).toBaseIO
+  check "sandbox: the context of a remote submission stays inside" (r matches .error _)
+  let r ← (buildContainer {} { m with dockerfile := some "/etc/Dockerfile" } "." false (build := false)).toBaseIO
+  check "sandbox: the Dockerfile of a remote submission stays inside" (r matches .error _)
+  -- the container path of the client, with tests/mock-docker/docker in place of Docker
+  let state ← IO.FS.createTempDir
+  let mock ← IO.FS.realPath "tests/mock-docker/docker"
+  let wrapper (name env : String) : IO String := do
+    let f := state / name
+    IO.FS.writeFile f s!"#!/bin/sh\nMOCK_DOCKER_STATE={state.toString.quote} {env} exec {mock.toString.quote} \"$@\"\n"
+    sh s!"chmod +x {f.toString.quote}"
+    return f.toString
+  let cfg : SandboxConfig := { runtime := ← wrapper "docker" "" }
+  let echo ← shSubmission "while IFS= read -r line; do
+  case \"$line\" in *bye*) exit 0;; esac
+  id=$(idof \"$line\"); [ -z \"$id\" ] && continue
+  case \"$line\" in *'\"hello\"'*) hello \"$id\"; continue;; *crash*) exit 1;; esac
+  case \"$line\" in *hang*) while :; do sleep 1; done;; esac
+  printf '{\"id\":%s,\"ok\":true}\\n' \"$id\"
+done"
+  let ct ← buildContainer cfg m echo.dir false
+  let calls : IO String := IO.FS.readFile (state / "calls")
+  check "sandbox: builds the image" (has (← calls) s!"build -t {imageTag m.name} -f -")
+  let limits : Limits := { helloMs := 3000, requestMs := 300, graceMs := 100, stderr := false }
+  let cmd : Command := { echo with container := some ct }
+  let (c, hello) ← Client.start "c" cmd limits (← Stats.new)
+  check "sandbox: handshake through docker run" (hello matches .ok _)
+  check "sandbox: answers" ((← c.request "x" []) matches .ok _)
+  check "sandbox: runs with the limits" (has (← calls) "--network none")
+  let r ← c.request "hang" []
+  check "sandbox: a hanging container times out" (match r with | .error e => e.startsWith "no answer" | _ => false)
+  check "sandbox: the container is stopped with docker kill" (has (← calls) "kill --signal KILL skat-league-")
+  check "sandbox: the container is removed" (has (← calls) "rm -f skat-league-")
+  check "sandbox: restarted after the timeout" ((← c.request "x" []) matches .ok _)
+  check "sandbox: exits after bye" (← c.close)
+  let left ← System.FilePath.readDir (state / "containers")
+  check "sandbox: no container left" left.isEmpty s!"{left.size}"
+  -- out of memory: the mock reports every container as OOM-killed
+  let oomCfg : SandboxConfig := { cfg with runtime := ← wrapper "docker-oom" "MOCK_DOCKER_OOM=1" }
+  let stats ← Stats.new
+  let (c, _) ← Client.start "c" { cmd with container := some { ct with config := oomCfg } } limits stats
+  let r ← c.request "crash" []
+  check "sandbox: an out-of-memory kill is reported"
+    (match r with | .error e => has e "out of memory" | _ => false) (match r with | .error e => e | _ => "")
+  check "sandbox: out-of-memory kills are counted" ((← stats.oomKills.get) == 1)
+  let _ ← c.close
+  -- the build time limit
+  let slow : SandboxConfig := { cfg with runtime := ← wrapper "docker-slow" "MOCK_DOCKER_BUILD_SLEEP=5"
+                                         buildTimeoutS := 1 }
+  let start ← IO.monoMsNow
+  let r ← (buildContainer slow m echo.dir false).toBaseIO
+  let ms := (← IO.monoMsNow) - start
+  check "sandbox: the build time limit" ((r matches .error _) && ms < 3000) s!"{ms} ms"
+  sh s!"rm -rf {state.toString.quote} {echo.dir.toString.quote}"
+
+open Skat.League Site in
+def testSite : TestM Unit := do
+  let dir : System.FilePath := "tests/site/runs"
+  let mut runs : Array Run := #[]
+  for e in ← dir.readDir do
+    match Lean.Json.parse (← IO.FS.readFile e.path) with
+    | .ok j => runs := runs.push { file := e.fileName, json := j }
+    | .error err => check s!"site fixture {e.fileName}" false err
+  runs := runs.push { file := "../evil.json", json := runs[0]!.json }
+  let files := generate "https://github.com/chrisflav/skat" runs "<p>METHODS</p>"
+  let file (p : String) : String := ((files.find? (·.1 == p)).map (·.2)).getD ""
+  let index := file "index.html"
+  let all := String.join (files.toList.map (·.2))
+  check "site: pages" (["index.html", "runs.html", "methods.html", "style.css", "sort.js",
+    "data/runs.json", "submissions/house.html", "submissions/evil.html",
+    "submissions/random-python.html"].all fun p => files.any (·.1 == p))
+  check "site: only safe file names" (files.all fun (p, _) => !has p ".." && !p.startsWith "/")
+  check "site: runs in date order, invalid names skipped"
+    (file "data/runs.json" == "[\"2026-12-01-3b4553b.json\",\"2026-12-19-ea95d0b.json\"]\n")
+  check "site: methods" (has (file "methods.html") "<p>METHODS</p>")
+  check "site: leagues" (["id=\"open\"", "id=\"play\"", "id=\"bidding\"", "id=\"full\""].all (has index))
+  check "site: the latest run" (has index "2026-12-19T21:15:09Z" && !has index "2026-12-01T10:00:00Z")
+  check "site: strength with standard error" (has index "-22.11</span> ± 0")
+  let play := ((index.splitOn "id=\"play\"")[1]?).getD ""
+  check "site: the strongest first"
+    (((play.splitOn "house.html").headD "").length < ((play.splitOn "random-python.html").headD "").length)
+  check "site: escapes untrusted strings" (!has all "<script>alert" && !has all "<img src=x"
+    && has index "&lt;script&gt;alert(1)&lt;/script&gt;" && has index "&quot;&gt;&lt;img src=x")
+  check "site: no javascript links" (!has all "javascript:")
+  check "site: links remote submissions at their commit"
+    (has index "https://github.com/jane/evil-engine/tree/0123456789abcdef0123456789abcdef01234567")
+  check "site: links in-repo submissions at the run's commit"
+    (has index "https://github.com/chrisflav/skat/tree/ea95d0b1a01c1b4c013611e239ba571bf9f16a44/examples/house")
+  check "site: a failed submission" (has index "did not run: build:")
+  let house := file "submissions/house.html"
+  check "site: history of a submission" (has house "2026-12-01T10:00:00Z" && has house "2026-12-19T21:15:09Z"
+    && has house "-1.5</span> ± 2.25")
+  check "site: capabilities on the submission page" (has house "bidding, play" && has house "suit, grand, null")
+  check "site: peak memory" (has index ">176<")
+  check "site: code size" (has house "lines")
+
 def main : IO UInt32 := do
   let ((), t) ← (do
     testRules
@@ -565,6 +697,8 @@ def main : IO UInt32 := do
     testProtocol
     testRegistry
     testCodeSize
-    testClient).run {}
+    testClient
+    testSandbox
+    testSite).run {}
   IO.println s!"{t.passed} passed, {t.failed} failed"
   return if t.failed == 0 then 0 else 1
