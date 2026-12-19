@@ -76,9 +76,11 @@ structure Graded where
   value : Nat
 deriving Inhabited
 
-def gradePositions (ps : Array (String × SolveRequest)) : IO (Array Graded) := do
-  let tasks ← ps.mapM fun (g, r) => IO.asTask (pure ({ game := g, request := r, value := solveValue r.position } : Graded))
-  tasks.mapM fun t => IO.ofExcept t.get
+/-- Solve the positions, in parallel (each solve runs in a task of its own). -/
+def gradePositions (ps : Array (String × SolveRequest)) : Array Graded :=
+  let tasks := ps.map fun (g, r) =>
+    Task.spawn fun _ => ({ game := g, request := r, value := solveValue r.position } : Graded)
+  tasks.map Task.get
 
 structure OpenTally where
   total : Nat := 0

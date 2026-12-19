@@ -254,7 +254,9 @@ def runCmd (o : Options) : IO UInt32 := do
   let cache ← IO.mkRef (none : Option (Array Graded))
   let graded : IO (Array Graded) := do
     if let some g ← cache.get then return g
-    let g ← gradePositions (openPositions patterns o.cfg.positions o.cfg.seed)
+    let t0 ← IO.monoMsNow
+    let g := gradePositions (openPositions patterns o.cfg.positions o.cfg.seed)
+    IO.eprintln s!"== solved {g.size} open-league positions in {(← IO.monoMsNow) - t0} ms"
     cache.set (some g)
     return g
   let mut subs := #[]
