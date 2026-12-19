@@ -3,7 +3,7 @@ import Std.Sync.Channel
 import Std.Sync.Mutex
 import Skat.Engine
 import Skat.Human
-import Skat.AI.Joint
+import Skat.AI.Pimc
 
 /-!
 # Web table

@@ -97,6 +97,35 @@ private def fallbackDiscard (twelve : CardSet) : CardSet :=
   let a := pool.min
   CardSet.single a |>.insert (pool.erase a).min
 
+/--
+The card play of a game: `hands` after the skat, `skat` the cards put away (or the untouched
+skat of a hand game) and `history` the auction as the agents saw it.
+-/
+def playCards (agents : Vector Agent 3) (contract : Contract) (declarer : Seat) (bid : Nat)
+    (hands : Vector CardSet 3) (skat : CardSet) (history : Vector Nat 3) (log : Log := none) :
+    IO PlayState := do
+  let mut state := PlayState.init contract declarer hands skat
+  while !state.isOver do
+    let seat := state.toMove
+    let pv : PlayView :=
+      { seat, hand := state.hands[seat], declarer, contract, bid
+        tricks := state.tricks, trick := state.trick
+        skat := if seat == declarer && !contract.hand then some skat else none
+        openHand := if contract.ouvert then some state.hands[declarer] else none
+        auction := history }
+    let legal := state.legalMoves
+    let c ← agents[seat].play pv
+    let c ← if legal.contains c then pure c else do
+      IO.eprintln s!"{agents[seat].name} played illegal card {c}; using {legal.min}"
+      pure legal.min
+    say log s!"{seat.name} plays {c}"
+    tell agents (.played seat c)
+    let before := state.tricks.size
+    state := state.play c
+    if state.tricks.size > before then
+      say log s!"  {state.trick.leader.name} takes the trick"
+  return state
+
 /-- Play one deal with the three agents in seats forehand, middlehand, rearhand. -/
 def playDeal (agents : Vector Agent 3) (deal : Deal) (log : Log := none) : IO DealRecord := do
   for k in [0:3] do
@@ -130,27 +159,7 @@ def playDeal (agents : Vector Agent 3) (deal : Deal) (log : Log := none) : IO De
       agents[seatOf k].finish result
     return { deal, declarer := some declarer, bid, contract := some contract, skat
              result := some result }
-  -- card play
-  let mut state := PlayState.init contract declarer hands skat
-  while !state.isOver do
-    let seat := state.toMove
-    let pv : PlayView :=
-      { seat, hand := state.hands[seat], declarer, contract, bid
-        tricks := state.tricks, trick := state.trick
-        skat := if seat == declarer && !handGame then some skat else none
-        openHand := if contract.ouvert then some state.hands[declarer] else none
-        auction := history }
-    let legal := state.legalMoves
-    let c ← agents[seat].play pv
-    let c ← if legal.contains c then pure c else do
-      IO.eprintln s!"{agents[seat].name} played illegal card {c}; using {legal.min}"
-      pure legal.min
-    say log s!"{seat.name} plays {c}"
-    tell agents (.played seat c)
-    let before := state.tricks.size
-    state := state.play c
-    if state.tricks.size > before then
-      say log s!"  {state.trick.leader.name} takes the trick"
+  let state ← playCards agents contract declarer bid hands skat history log
   let result := scoreGame contract declarer bid (deal.hands[declarer] ∪ deal.skat) state.outcome
   say log result.describe
   for k in [0:3] do

@@ -1,5 +1,5 @@
 import Skat.Solver
-import Skat.AI.Infer
+import Skat.AI.Joint
 import Skat.Agent
 
 /-!
@@ -28,12 +28,18 @@ structure PimcConfig where
   modelPath : String := ""
   /-- Temperature of the model's world weights. -/
   alpha : Float := 1.0
+  /-- Joint model of the hidden cards: draw the worlds from it (see `JointModel`). -/
+  joint : Option JointModel := none
+  /-- Weights file of `joint`. -/
+  jointPath : String := ""
   /-- Parallel tasks per decision. -/
   tasks : Nat := 16
 deriving Inhabited, Repr
 
-/-- Load the location model named by `modelPath`. -/
+/-- Load the models named by `modelPath` and `jointPath`. -/
 def PimcConfig.load (cfg : PimcConfig) : IO PimcConfig := do
+  let cfg ← if cfg.jointPath.isEmpty || cfg.joint.isSome then pure cfg
+    else pure { cfg with joint := some (← Network.load cfg.jointPath) }
   if cfg.modelPath.isEmpty || cfg.model.isSome then return cfg
   return { cfg with model := some (← Network.load cfg.modelPath) }
 
@@ -100,6 +106,9 @@ def evalWorlds (v : PlayView) (moves : Array Card) (ws : Array World) : Array (A
 def drawWorlds (cfg : PimcConfig) (v : PlayView) (g : Rng) : Array World × Rng := Id.run do
   let sampler := Sampler.ofView v
   if !sampler.consistent then return (#[], g)
+  if let some m := cfg.joint then
+    let (u, g) := g.next
+    return (jointWorlds m v cfg.worlds u.toNat cfg.tasks, g)
   let mut g := g
   let n := if cfg.inference then cfg.worlds * cfg.oversample else cfg.worlds
   let mut cands : Array World := #[]

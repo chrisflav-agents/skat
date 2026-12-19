@@ -12,7 +12,8 @@ Engine settings: `worlds` (PIMC worlds per card), `oversample`, `inference`
 (0/1), `samples` (sampled deals per bidding evaluation), `kinds` (game kinds
 considered), `discards` (discards tried per kind), `threshold` (minimum
 expected score to bid on), `tasks` (parallel tasks per decision), `model` (weights
-file of a learned location model), `alpha` (its temperature in percent) and
+file of a learned location model), `alpha` (its temperature in percent), `joint`
+(weights file of a joint model of the hidden cards to draw the worlds from) and
 `value` (weights file of a learned hand evaluation for bidding), `auction` (weights
 file of a learned card location model for the auction weighting the deals of
 the sampled bidding and skat evaluation), `bidalpha` and `bidoversample`.
@@ -44,6 +45,7 @@ private def setting (cfg : EngineConfig) (kv : String) : Except String EngineCon
   | "value" => return { cfg with bid.valuePath := value }
   | "model" => return { cfg with pimc.modelPath := value }
   | "alpha" => return { cfg with pimc.alpha := (← nat).toFloat / 100.0 }
+  | "joint" => return { cfg with pimc.jointPath := value }
   | "tasks" => return { cfg with pimc.tasks := ← nat, bid.tasks := ← nat }
   | _ => throw s!"unknown engine setting {key}"
 

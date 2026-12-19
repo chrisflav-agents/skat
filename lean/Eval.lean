@@ -178,6 +178,84 @@ def playEval (games : Array Game) (who : String) (cfg : PimcConfig) (perGame lim
   IO.println (byStage[1]!.line "tricks 4-6")
   IO.println (byStage[2]!.line "tricks 7-10")
 
+/-- Losses against the exact endgame solution, for one class of positions. -/
+structure EndStats where
+  positions : Nat := 0
+  /-- Positions where the best card with all cards open is not the exact best. -/
+  fused : Nat := 0
+  openLoss : Float := 0.0
+  engineLoss : Float := 0.0
+  playerLoss : Float := 0.0
+  engineErrors : Nat := 0
+  playerErrors : Nat := 0
+  /-- How much the open-hand value overestimates the exact one. -/
+  optimism : Float := 0.0
+deriving Inhabited
+
+def EndStats.line (s : EndStats) (name : String) : String :=
+  let n := (max 1 s.positions).toFloat
+  s!"{name}: {s.positions} positions, open-hand best card wrong {Stats.pct s.fused s.positions}" ++
+    s!" (loss {Stats.fmt1 (s.openLoss / n)}), engine errors {Stats.pct s.engineErrors s.positions}" ++
+    s!" (loss {Stats.fmt1 (s.engineLoss / n)}), player errors " ++
+    s!"{Stats.pct s.playerErrors s.positions} (loss {Stats.fmt1 (s.playerLoss / n)}), " ++
+    s!"open-hand optimism {Stats.fmt1 (s.optimism / n)}"
+
+/--
+Compare open-hand play, the engine and the recorded players with the exact solution of
+endgames with `left` tricks to go, the hidden cards weighted by the joint model `joint`.
+-/
+def endgameEval (games : Array Game) (who : String) (cfg : PimcConfig) (joint : JointModel)
+    (left limit : Nat) : IO Unit := do
+  let mut g := Rng.ofSeed 7
+  let mut byRole : Array EndStats := #[{}, {}]
+  let start ← IO.monoMsNow
+  for game in games do
+    if byRole[0]!.positions + byRole[1]!.positions ≥ limit then break
+    let mut candidates := #[]
+    for n in [0:game.plays.size] do
+      let (seat, _) := game.plays[n]!
+      if !selected who game.players[seat.val]! then continue
+      let some v := game.viewBefore n | break
+      if v.tricks.size + left != 10 || v.legalMoves.size < 2 then continue
+      candidates := candidates.push n
+    let (picked, g') := g.shuffle candidates
+    g := g'
+    for n in picked.take 1 do
+      let some v := game.viewBefore n | continue
+      let values := solveEndgame v (some joint)
+      if values.isEmpty then continue
+      let exactOf (c : Card) := (values.find? (·.card == c)).map (·.exact) |>.getD 0.0
+      let best := values.foldl (fun acc e => max acc e.exact) (-1.0e30)
+      let opened := values.foldl (fun acc e => if e.opened > acc.opened then e else acc) values[0]!
+      let (engine, _, _) := pimcChoose cfg v (Rng.ofSeed (game.id * 31 + n))
+      let el := best - exactOf engine
+      let pl := best - exactOf game.plays[n]!.2
+      let ol := best - opened.exact
+      let role := if v.seat == v.declarer then 0 else 1
+      byRole := byRole.modify role fun s =>
+        { positions := s.positions + 1, fused := s.fused + (if ol > 1.0e-9 then 1 else 0)
+          openLoss := s.openLoss + ol, engineLoss := s.engineLoss + el
+          playerLoss := s.playerLoss + pl
+          engineErrors := s.engineErrors + (if el > 1.0e-9 then 1 else 0)
+          playerErrors := s.playerErrors + (if pl > 1.0e-9 then 1 else 0)
+          optimism := s.optimism + (opened.opened - best) }
+    let done := byRole[0]!.positions + byRole[1]!.positions
+    if done > 0 && done % 50 == 0 then
+      let secs := ((← IO.monoMsNow) - start).toFloat / 1000.0
+      IO.println s!"[{secs}s] {done} positions"
+  let total : EndStats :=
+    { positions := byRole[0]!.positions + byRole[1]!.positions
+      fused := byRole[0]!.fused + byRole[1]!.fused
+      openLoss := byRole[0]!.openLoss + byRole[1]!.openLoss
+      engineLoss := byRole[0]!.engineLoss + byRole[1]!.engineLoss
+      playerLoss := byRole[0]!.playerLoss + byRole[1]!.playerLoss
+      engineErrors := byRole[0]!.engineErrors + byRole[1]!.engineErrors
+      playerErrors := byRole[0]!.playerErrors + byRole[1]!.playerErrors
+      optimism := byRole[0]!.optimism + byRole[1]!.optimism }
+  IO.println (total.line "all")
+  IO.println (byRole[0]!.line "declarer")
+  IO.println (byRole[1]!.line "defenders")
+
 /-- Compare the engine's skat, game and bidding decisions with the recorded declarers'. -/
 def declareEval (games : Array Game) (who : String) (cfg : BidConfig) (limit : Nat) : IO Unit := do
   let mut g := Rng.ofSeed 7
@@ -432,21 +510,18 @@ def valueRows (game : Game) (tt : Solver.TT) : ByteArray × Solver.TT := Id.run 
     buf := pushWords buf (encodeBid after[labelled] true ++ #[label])
   return (buf, tt)
 
-/--
-For the declarer of a game, its view after the auction (with bit 6 of the info word set) and a
-label word with the real result of the declared game in the bits of the declared option, that
-option's index (2 * kind + 1 if the skat was picked up) in bits 24 to 27 and the open-hand
-outcome of the declared game, with the cards actually put away, in bits 28 and 29.
--/
-def realValueRows (game : Game) (tt : Solver.TT) : ByteArray × Solver.TT := Id.run do
-  let (some d, some c, some v, some p) := (game.declarer, game.contract, game.value, game.points)
-    | return (.empty, tt)
-  if c.ouvert || c.schneiderAnnounced || c.schwarzAnnounced then return (.empty, tt)
+/-- Can a declared game be labelled: no announcements, no ouvert game. -/
+def labelled (game : Game) : Bool :=
+  match game.declarer, game.contract with
+  | some _, some c => !(c.ouvert || c.schneiderAnnounced || c.schwarzAnnounced)
+  | _, _ => false
+
+/-- The row of `realValueRows` for the declared game of `game` with the given outcome. -/
+def declaredRow (game : Game) (outcome : Solver.Outcome) (tt : Solver.TT) :
+    ByteArray × Solver.TT := Id.run do
+  let (some d, some c) := (game.declarer, game.contract) | return (.empty, tt)
+  if !labelled game then return (.empty, tt)
   let some i := GameKind.all.findIdx? (· == c.kind) | return (.empty, tt)
-  let schneider := game.schneider && c.kind != .null
-  let outcome : Solver.Outcome :=
-    if v > 0 then (if schneider then .wonSchneider else .won)
-    else if schneider && p ≤ 30 then .lostSchneider else .lost
   let twelve := game.deal.hands[d] ∪ game.deal.skat
   let (solved, tt) := trial c d (game.deal.hands.set d (twelve.diff game.skat)) game.skat twelve tt
   let option := 2 * i + (if c.hand then 0 else 1)
@@ -454,6 +529,20 @@ def realValueRows (game : Game) (tt : Solver.TT) : ByteArray × Solver.TT := Id.
     (outcomeCode solved.outcome <<< 28)
   let w := encodeBid game.callViews.2[d] true
   return (pushWords .empty (w.set! 1 (w[1]! ||| 64) ++ #[label.toUInt32]), tt)
+
+/--
+For the declarer of a game, its view after the auction (with bit 6 of the info word set) and a
+label word with the real result of the declared game in the bits of the declared option, that
+option's index (2 * kind + 1 if the skat was picked up) in bits 24 to 27 and the open-hand
+outcome of the declared game, with the cards actually put away, in bits 28 and 29.
+-/
+def realValueRows (game : Game) (tt : Solver.TT) : ByteArray × Solver.TT := Id.run do
+  let (some c, some v, some p) := (game.contract, game.value, game.points) | return (.empty, tt)
+  let schneider := game.schneider && c.kind != .null
+  let outcome : Solver.Outcome :=
+    if v > 0 then (if schneider then .wonSchneider else .won)
+    else if schneider && p ≤ 30 then .lostSchneider else .lost
+  declaredRow game outcome tt
 
 /-- Export the `rows` of up to `limit` games (held-out games to `test`), solving in parallel. -/
 def exportSolved (rows : Game → Solver.TT → ByteArray × Solver.TT) (path train test : String)
@@ -486,6 +575,46 @@ def exportSolved (rows : Game → Solver.TT → ByteArray × Solver.TT) (path tr
     if (← batch.get).size ≥ 1600 then flush
     return (← done.get) + (← batch.get).size < limit
   flush
+
+/-- The outcome of a game played to the end (no announcements), as the solver classifies it. -/
+def finalOutcome (c : Contract) (s : PlayState) : Solver.Outcome :=
+  if c.kind == .null then (if s.declarerTricks == 0 then .won else .lost)
+  else
+    let d := s.declarerPoints
+    if d ≥ 90 then .wonSchneider else if d ≤ 30 then .lostSchneider
+    else if d ≥ 61 then .won else .lost
+
+/--
+Export rows like `realValueRows` for up to `limit` declared games of `path` (not held out),
+labelled with the result of the engine `spec` playing the declared game, with the cards
+actually put away, in all three seats; `parallel` games at a time.
+-/
+def exportSelfPlay (path out : String) (limit : Nat) (spec : String) (parallel : Nat) :
+    IO Unit := do
+  let games ← readGames path limit fun g => !g.heldOut && labelled g
+  let make ← IO.ofExcept (agentOfSpec spec (max 1 (16 / parallel)))
+  let h ← IO.FS.Handle.mk out .write
+  let lock ← Std.Mutex.new ()
+  let start ← IO.monoMsNow
+  let playOne (i : Nat) (game : Game) : IO Unit := do
+    let (some d, some c) := (game.declarer, game.contract) | return
+    let agents : Vector Agent 3 := #v[← make (3 * i), ← make (3 * i + 1), ← make (3 * i + 2)]
+    for k in [0:3] do agents[seatOf k].newDeal (seatOf k) game.deal.hands[seatOf k]
+    let twelve := game.deal.hands[d] ∪ game.deal.skat
+    let hands := if c.hand then game.deal.hands else game.deal.hands.set d (twelve.diff game.skat)
+    let state ← playCards agents c d game.bid hands game.skat game.auction
+    let (row, _) := declaredRow game (finalOutcome c state) (Solver.emptyTable 30)
+    lock.atomically do
+      h.write row
+      h.flush
+  for b in [0:(games.size + parallel - 1) / parallel] do
+    let batch := (games.extract (b * parallel) ((b + 1) * parallel)).zipIdx
+    let tasks ← batch.mapM fun (g, j) =>
+      IO.asTask (prio := .dedicated) (playOne (b * parallel + j) g)
+    for t in tasks do
+      if let .error e := t.get then IO.eprintln s!"self-play failed: {e}"
+    let secs := ((← IO.monoMsNow) - start).toFloat / 1000.0
+    IO.println s!"[{secs}s] {min games.size ((b + 1) * parallel)} games"
 
 /--
 Export the auction views of all calls and the declarer's view after the auction (`bidWords`
@@ -522,6 +651,12 @@ def main (args : List String) : IO UInt32 := do
     let games ← readGames path 1000000000 (·.heldOut)
     playEval games who (← cfg.pimc.load) 2 (positions.toNat?.getD 500)
     return 0
+  | "endgame" :: path :: who :: left :: positions :: joint :: settings =>
+    let cfg ← IO.ofExcept (parseEngineConfig (",".intercalate settings))
+    let games ← readGames path 1000000000 (·.heldOut)
+    endgameEval games who (← cfg.pimc.load) (← Network.load joint) (left.toNat?.getD 3)
+      (positions.toNat?.getD 200)
+    return 0
   | "locations" :: path :: model :: samples :: limit :: alphas =>
     let m ← Network.load model
     let alphas := alphas.toArray.map fun a => (a.toNat?.getD 100).toFloat / 100.0
@@ -530,6 +665,10 @@ def main (args : List String) : IO UInt32 := do
     return 0
   | ["values", path, train, test, limit] =>
     exportSolved valueRows path train test (limit.toNat?.getD 1000)
+    return 0
+  | "selfplay" :: path :: out :: limit :: parallel :: spec =>
+    exportSelfPlay path out (limit.toNat?.getD 1000) (":".intercalate spec |>.trimAscii.toString)
+      (max 1 (parallel.toNat?.getD 4))
     return 0
   | ["realvalues", path, train, test, limit] =>
     exportSolved realValueRows path train test (limit.toNat?.getD 1000)

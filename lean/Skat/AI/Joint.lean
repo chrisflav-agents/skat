@@ -1,4 +1,4 @@
-import Skat.AI.Pimc
+import Skat.AI.Infer
 
 /-!
 # Joint model of the hidden cards
