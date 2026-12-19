@@ -1,0 +1,939 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/chrisflav/skat/blob/master/docs/protocol.schema.json",
+  "title": "Skat engine protocol, version 1",
+  "description": "Messages of the Skat engine leaderboard protocol (docs/protocol.md). Messages from the harness are requests (request_*, with id) or notifications (notification_*); the program answers a request with the matching answer_* object or answer_error. Unknown fields are allowed everywhere.",
+  "$defs": {
+    "card": {
+      "type": "string",
+      "pattern": "^[CSHD](7|8|9|10|J|Q|K|A)$"
+    },
+    "cards": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/card"
+      },
+      "uniqueItems": true,
+      "maxItems": 12
+    },
+    "seat": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2
+    },
+    "game": {
+      "type": "string",
+      "pattern": "^((diamonds|hearts|spades|clubs|grand)(-hand|-hand-schneider|-hand-schwarz|-ouvert)?|null(-hand|-ouvert|-hand-ouvert)?)$"
+    },
+    "pattern": {
+      "type": "string",
+      "pattern": "^((suit|diamonds|hearts|spades|clubs|grand)(-plain|-hand|-hand-schneider|-hand-schwarz|-ouvert)?|null(-plain|-hand|-ouvert|-hand-ouvert)?)$"
+    },
+    "trick": {
+      "type": "object",
+      "required": [
+        "leader",
+        "cards"
+      ],
+      "properties": {
+        "leader": {
+          "$ref": "#/$defs/seat"
+        },
+        "cards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/card"
+          },
+          "maxItems": 3
+        }
+      }
+    },
+    "triple_nat": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "triple_bool": {
+      "type": "array",
+      "items": {
+        "type": "boolean"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "id": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "result": {
+      "type": "object",
+      "required": [
+        "declarer",
+        "game",
+        "bid",
+        "won",
+        "overbid",
+        "value",
+        "score",
+        "declarer_points",
+        "matadors"
+      ],
+      "properties": {
+        "declarer": {
+          "$ref": "#/$defs/seat"
+        },
+        "game": {
+          "$ref": "#/$defs/game"
+        },
+        "bid": {
+          "type": "integer"
+        },
+        "won": {
+          "type": "boolean"
+        },
+        "overbid": {
+          "type": "boolean"
+        },
+        "value": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "score": {
+          "type": "integer"
+        },
+        "declarer_points": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 120
+        },
+        "matadors": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "request_hello": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "protocol"
+      ],
+      "properties": {
+        "type": {
+          "const": "hello"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "protocol": {
+          "type": "integer"
+        }
+      }
+    },
+    "request_solve": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "game",
+        "declarer",
+        "hands",
+        "skat",
+        "trick",
+        "declarer_points",
+        "declarer_tricks",
+        "defender_tricks"
+      ],
+      "properties": {
+        "type": {
+          "const": "solve"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "game": {
+          "$ref": "#/$defs/game"
+        },
+        "declarer": {
+          "$ref": "#/$defs/seat"
+        },
+        "hands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cards"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "skat": {
+          "$ref": "#/$defs/cards"
+        },
+        "trick": {
+          "$ref": "#/$defs/trick"
+        },
+        "declarer_points": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 120
+        },
+        "declarer_tricks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "defender_tricks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        }
+      }
+    },
+    "request_bid": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "table",
+        "seat",
+        "hand",
+        "history",
+        "passed",
+        "min"
+      ],
+      "properties": {
+        "type": {
+          "const": "bid"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "table": {
+          "type": "string"
+        },
+        "seat": {
+          "$ref": "#/$defs/seat"
+        },
+        "hand": {
+          "$ref": "#/$defs/cards"
+        },
+        "history": {
+          "$ref": "#/$defs/triple_nat"
+        },
+        "passed": {
+          "$ref": "#/$defs/triple_bool"
+        },
+        "min": {
+          "type": "integer",
+          "minimum": 18
+        }
+      }
+    },
+    "request_hold": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "table",
+        "seat",
+        "hand",
+        "history",
+        "passed",
+        "value"
+      ],
+      "properties": {
+        "type": {
+          "const": "hold"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "table": {
+          "type": "string"
+        },
+        "seat": {
+          "$ref": "#/$defs/seat"
+        },
+        "hand": {
+          "$ref": "#/$defs/cards"
+        },
+        "history": {
+          "$ref": "#/$defs/triple_nat"
+        },
+        "passed": {
+          "$ref": "#/$defs/triple_bool"
+        },
+        "value": {
+          "type": "integer",
+          "minimum": 18
+        }
+      }
+    },
+    "request_hand_game": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "table",
+        "seat",
+        "hand",
+        "history",
+        "passed",
+        "bid"
+      ],
+      "properties": {
+        "type": {
+          "const": "hand_game"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "table": {
+          "type": "string"
+        },
+        "seat": {
+          "$ref": "#/$defs/seat"
+        },
+        "hand": {
+          "$ref": "#/$defs/cards"
+        },
+        "history": {
+          "$ref": "#/$defs/triple_nat"
+        },
+        "passed": {
+          "$ref": "#/$defs/triple_bool"
+        },
+        "bid": {
+          "type": "integer",
+          "minimum": 18
+        }
+      }
+    },
+    "request_discard": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "table",
+        "seat",
+        "hand",
+        "history",
+        "passed",
+        "bid"
+      ],
+      "properties": {
+        "type": {
+          "const": "discard"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "table": {
+          "type": "string"
+        },
+        "seat": {
+          "$ref": "#/$defs/seat"
+        },
+        "hand": {
+          "$ref": "#/$defs/cards"
+        },
+        "history": {
+          "$ref": "#/$defs/triple_nat"
+        },
+        "passed": {
+          "$ref": "#/$defs/triple_bool"
+        },
+        "bid": {
+          "type": "integer",
+          "minimum": 18
+        }
+      }
+    },
+    "request_declare": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "table",
+        "seat",
+        "hand",
+        "history",
+        "passed",
+        "bid",
+        "hand_game"
+      ],
+      "properties": {
+        "type": {
+          "const": "declare"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "table": {
+          "type": "string"
+        },
+        "seat": {
+          "$ref": "#/$defs/seat"
+        },
+        "hand": {
+          "$ref": "#/$defs/cards"
+        },
+        "history": {
+          "$ref": "#/$defs/triple_nat"
+        },
+        "passed": {
+          "$ref": "#/$defs/triple_bool"
+        },
+        "bid": {
+          "type": "integer",
+          "minimum": 18
+        },
+        "hand_game": {
+          "type": "boolean"
+        }
+      }
+    },
+    "request_play": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "table",
+        "seat",
+        "hand",
+        "legal",
+        "declarer",
+        "game",
+        "bid",
+        "tricks",
+        "trick",
+        "skat",
+        "open",
+        "auction"
+      ],
+      "properties": {
+        "type": {
+          "const": "play"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "table": {
+          "type": "string"
+        },
+        "seat": {
+          "$ref": "#/$defs/seat"
+        },
+        "hand": {
+          "$ref": "#/$defs/cards"
+        },
+        "legal": {
+          "$ref": "#/$defs/cards"
+        },
+        "declarer": {
+          "$ref": "#/$defs/seat"
+        },
+        "game": {
+          "$ref": "#/$defs/game"
+        },
+        "bid": {
+          "type": "integer",
+          "minimum": 18
+        },
+        "tricks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/trick"
+          },
+          "maxItems": 10
+        },
+        "trick": {
+          "$ref": "#/$defs/trick"
+        },
+        "skat": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/cards"
+            }
+          ]
+        },
+        "open": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/cards"
+            }
+          ]
+        },
+        "auction": {
+          "$ref": "#/$defs/triple_nat"
+        }
+      }
+    },
+    "notification_start": {
+      "type": "object",
+      "required": [
+        "type",
+        "table",
+        "seat",
+        "hand",
+        "seed"
+      ],
+      "not": {
+        "required": [
+          "id"
+        ]
+      },
+      "properties": {
+        "type": {
+          "const": "start"
+        },
+        "table": {
+          "type": "string"
+        },
+        "seat": {
+          "$ref": "#/$defs/seat"
+        },
+        "hand": {
+          "$ref": "#/$defs/cards"
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "notification_event": {
+      "allOf": [
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "table",
+            "seat",
+            "event"
+          ],
+          "not": {
+            "required": [
+              "id"
+            ]
+          },
+          "properties": {
+            "type": {
+              "const": "event"
+            },
+            "table": {
+              "type": "string"
+            },
+            "seat": {
+              "$ref": "#/$defs/seat"
+            },
+            "event": {
+              "enum": [
+                "bid",
+                "hold",
+                "passed_in",
+                "declared",
+                "played"
+              ]
+            }
+          }
+        },
+        {
+          "oneOf": [
+            {
+              "properties": {
+                "event": {
+                  "const": "bid"
+                },
+                "bidder": {
+                  "$ref": "#/$defs/seat"
+                },
+                "listener": {
+                  "$ref": "#/$defs/seat"
+                },
+                "bid": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "integer",
+                      "minimum": 18
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "bidder",
+                "listener",
+                "bid"
+              ]
+            },
+            {
+              "properties": {
+                "event": {
+                  "const": "hold"
+                },
+                "bidder": {
+                  "$ref": "#/$defs/seat"
+                },
+                "listener": {
+                  "$ref": "#/$defs/seat"
+                },
+                "hold": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "bidder",
+                "listener",
+                "hold"
+              ]
+            },
+            {
+              "properties": {
+                "event": {
+                  "const": "passed_in"
+                }
+              }
+            },
+            {
+              "properties": {
+                "event": {
+                  "const": "declared"
+                },
+                "declarer": {
+                  "$ref": "#/$defs/seat"
+                },
+                "game": {
+                  "$ref": "#/$defs/game"
+                },
+                "open": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/cards"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "declarer",
+                "game",
+                "open"
+              ]
+            },
+            {
+              "properties": {
+                "event": {
+                  "const": "played"
+                },
+                "player": {
+                  "$ref": "#/$defs/seat"
+                },
+                "card": {
+                  "$ref": "#/$defs/card"
+                }
+              },
+              "required": [
+                "player",
+                "card"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "notification_end": {
+      "type": "object",
+      "required": [
+        "type",
+        "table",
+        "seat",
+        "result"
+      ],
+      "not": {
+        "required": [
+          "id"
+        ]
+      },
+      "properties": {
+        "type": {
+          "const": "end"
+        },
+        "table": {
+          "type": "string"
+        },
+        "seat": {
+          "$ref": "#/$defs/seat"
+        },
+        "result": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/result"
+            }
+          ]
+        }
+      }
+    },
+    "notification_bye": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "not": {
+        "required": [
+          "id"
+        ]
+      },
+      "properties": {
+        "type": {
+          "const": "bye"
+        }
+      }
+    },
+    "answer_error": {
+      "type": "object",
+      "required": [
+        "id",
+        "error"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "error": {
+          "type": "string"
+        }
+      }
+    },
+    "answer_hello": {
+      "type": "object",
+      "required": [
+        "id",
+        "protocol",
+        "name",
+        "capabilities",
+        "games"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "protocol": {
+          "const": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "author": {
+          "type": "string"
+        },
+        "capabilities": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "solve",
+              "bidding",
+              "play"
+            ]
+          }
+        },
+        "games": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/pattern"
+          }
+        }
+      }
+    },
+    "answer_solve": {
+      "type": "object",
+      "required": [
+        "id",
+        "value"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "value": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 120
+        },
+        "card": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/card"
+            }
+          ]
+        }
+      }
+    },
+    "answer_bid": {
+      "type": "object",
+      "required": [
+        "id",
+        "bid"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "bid": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 18
+            }
+          ]
+        }
+      }
+    },
+    "answer_hold": {
+      "type": "object",
+      "required": [
+        "id",
+        "hold"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "hold": {
+          "type": "boolean"
+        }
+      }
+    },
+    "answer_hand_game": {
+      "type": "object",
+      "required": [
+        "id",
+        "hand_game"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "hand_game": {
+          "type": "boolean"
+        }
+      }
+    },
+    "answer_discard": {
+      "type": "object",
+      "required": [
+        "id",
+        "discard"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "discard": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/card"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "uniqueItems": true
+        }
+      }
+    },
+    "answer_declare": {
+      "type": "object",
+      "required": [
+        "id",
+        "game"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "game": {
+          "$ref": "#/$defs/game"
+        }
+      }
+    },
+    "answer_play": {
+      "type": "object",
+      "required": [
+        "id",
+        "card"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "card": {
+          "$ref": "#/$defs/card"
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request_hello"
+    },
+    {
+      "$ref": "#/$defs/request_solve"
+    },
+    {
+      "$ref": "#/$defs/request_bid"
+    },
+    {
+      "$ref": "#/$defs/request_hold"
+    },
+    {
+      "$ref": "#/$defs/request_hand_game"
+    },
+    {
+      "$ref": "#/$defs/request_discard"
+    },
+    {
+      "$ref": "#/$defs/request_declare"
+    },
+    {
+      "$ref": "#/$defs/request_play"
+    },
+    {
+      "$ref": "#/$defs/notification_start"
+    },
+    {
+      "$ref": "#/$defs/notification_event"
+    },
+    {
+      "$ref": "#/$defs/notification_end"
+    },
+    {
+      "$ref": "#/$defs/notification_bye"
+    }
+  ]
+}

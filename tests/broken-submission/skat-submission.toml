@@ -1,0 +1,8 @@
+# Breaks the protocol on purpose; CI checks that the conformance suite fails on it.
+name = "broken"
+author = "Christian Merten"
+language = "Python 3"
+protocol = 1
+capabilities = ["play"]
+games = ["suit"]
+run = "python3 -I main.py"
