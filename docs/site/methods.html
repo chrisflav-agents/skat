@@ -57,6 +57,8 @@ under <em>OOM kills</em>, and its answer counts as failed), 256 processes and th
 <li>a read-only filesystem except a private <code>/tmp</code> (256 MiB): every seat of every game
 is a fresh container, so copies of a submission at one table, or at the same deal in another
 seating, share no files, no memory and no processes;</li>
+<li>base images pinned by digest, recorded with the results; images that declare a
+<code>VOLUME</code> are refused;</li>
 <li>all capabilities dropped, <code>no-new-privileges</code>, Docker's default seccomp profile, a
 non-root user;</li>
 <li>10 s per answer, 30 s for the start and the handshake, 30 minutes for the build; a program

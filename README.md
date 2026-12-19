@@ -99,7 +99,8 @@ Submissions live in their authors' own repositories; this repository only keeps 
    # optional: the base image of the sandbox, one of python, lean, rust, c, cpp,
    # haskell, go, java (default: guessed from language) ...
    image = "rust"
-   # ... or a Dockerfile of your own (then `run` starts in its WORKDIR)
+   # ... or a Dockerfile of your own (then `run` starts in its WORKDIR); no VOLUME and
+   # no `# syntax=` directive
    # dockerfile = "Dockerfile"
    ```
 
@@ -130,7 +131,8 @@ Submissions live in their authors' own repositories; this repository only keeps 
    ```
 
    An update is a pull request that bumps `rev`. The harness checks the commit out (`git fetch` of
-   that commit, no submodules, no hooks), builds the image and runs it. CI runs the conformance
+   that commit, no submodules, no hooks), builds the image and runs it. The `name` of your
+  `skat-submission.toml` must be the entry's `name`. CI runs the conformance
    suite and short leagues for every added or bumped entry in the sandbox and posts the results
    on the pull request (see [CI and security](#ci-and-security)).
 
@@ -139,7 +141,13 @@ Submissions live in their authors' own repositories; this repository only keeps 
 Registry entries are built and run in containers (`--sandbox docker`, `Skat/League/Sandbox.lean`;
 any runtime with Docker's command line works, `--docker podman`):
 
-- **No network** while the program runs (`--network none`); the build may fetch dependencies.
+- **No network** while the program runs (`--network none`). The build may use the network by
+  design, to fetch dependencies; it runs nothing of the leagues.
+- **Build**: the base images are pinned by digest (`name:tag@sha256:...`), the Lean image checks
+  `elan-init.sh` (fetched by commit) against its SHA-256, and the results record the id of each
+  image and its base. An image that declares a `VOLUME` is refused (Docker would mount a
+  writable volume despite `--read-only`), as is a Dockerfile that picks its own BuildKit
+  frontend (`# syntax=`). Containers are removed with their volumes (`docker rm -f -v`).
 - **Limits**: 1 CPU, 2 GiB of memory without swap, 256 processes and threads per container
   (`--cpus`, `--memory-mb`, `--pids`). A program over the memory limit is killed by the kernel;
   the harness reports the out-of-memory kill (`oom_kills`), its answer counts as failed and the
@@ -183,7 +191,9 @@ is still the best place to run other people's code.
   Docker that runs the examples, `tests/sandbox-probe` and `tests/memory-hog` in the sandbox.
 - **`leaderboard.yml`** (every push to `master`, and by hand): the `league` job runs every
   registry entry in the sandbox (`contents: read`, no secrets) and uploads the results; the
-  `site` job, which runs no submission code, adds them to the history and builds the site; the
+  `site` job, which runs no submission code, adds them to the history and builds the site (a new
+  history starts only if the site answers 404 for `data/runs.json` or when dispatched with
+  `fresh-history`; any other error fails, and a site with fewer runs is not deployed); the
   `deploy` job, the only one with `pages: write` and `id-token: write`, publishes it with
   `actions/deploy-pages`. The history of results lives on the published site itself
   (`data/runs.json`, `data/runs/*.json`, fetched before every build): CI never needs a token
@@ -191,12 +201,14 @@ is still the best place to run other people's code.
   are also kept as a workflow artifact for 90 days.
 - **`submission-pr.yml`** (pull requests that change `submissions.toml`): finds the added and
   bumped entries (`skat-league changed --base`), runs the conformance suite and short leagues for
-  them in the sandbox and uploads the results. It runs untrusted code, so it uses
+  them in the sandbox and uploads the results as `results.json`. It runs untrusted code, so it uses
   `pull_request` (never `pull_request_target`) with a read-only token and no secrets.
 - **`submission-pr-comment.yml`** (`workflow_run` after the above): posts the results as a
   comment on the pull request. It has `pull-requests: write` but never checks out or runs code
-  of the pull request: it only reads the artifact, treats it as untrusted text, and comments
-  only on the pull request whose head is the commit that was checked.
+  of the pull request: it downloads an artifact of at most 1 MB, writes the comment itself from
+  `results.json` (names matching `^[A-Za-z0-9][A-Za-z0-9._-]*$`, otherwise only numbers and
+  pass/fail), and comments only on an open pull request whose head is the repository and commit
+  that were checked.
 
 **One-time setup** of the website: Settings → Pages → Build and deployment → Source:
 **GitHub Actions**. The workflow `workflow_run` only runs from the default branch, so the
