@@ -1,0 +1,347 @@
+/-!
+# Submissions, the registry and code size
+
+A submission is a directory (usually the root of its author's repository) with
+a `skat-submission.toml`:
+
+```toml
+name = "my-engine"
+author = "Jane Doe"
+language = "Rust"
+protocol = 1
+capabilities = ["bidding", "play"]
+games = ["suit", "grand", "null"]
+build = "cargo build --release"
+run = "target/release/my-engine"
+```
+
+The registry `submissions.toml` lists the entries of the leaderboard, either
+remote repositories pinned to a commit or directories of this repository:
+
+```toml
+[[submission]]
+name = "my-engine"
+repo = "https://github.com/jane/my-engine"
+rev = "0123456789abcdef0123456789abcdef01234567"
+
+[[submission]]
+name = "reference-solver"
+path = "examples/reference-solver"
+```
+
+Both files are read with a small TOML subset parser: `key = value` lines with
+strings, integers, booleans and arrays of strings (possibly over several
+lines), `[[table]]` headers and `#` comments.
+-/
+
+namespace Skat.League
+
+/-! ## A TOML subset -/
+
+inductive TomlValue where
+  | str (s : String)
+  | int (n : Int)
+  | bool (b : Bool)
+  | arr (xs : Array String)
+deriving Inhabited, Repr
+
+abbrev TomlTable := Array (String × TomlValue)
+
+/-- Top-level keys and the `[[name]]` tables, in order. -/
+structure TomlDoc where
+  top : TomlTable := #[]
+  tables : Array (String × TomlTable) := #[]
+deriving Inhabited
+
+def TomlTable.get? (t : TomlTable) (k : String) : Option TomlValue := (t.find? (·.1 == k)).map (·.2)
+
+def TomlTable.str? (t : TomlTable) (k : String) : Option String :=
+  match t.get? k with
+  | some (.str s) => some s
+  | _ => none
+
+def TomlTable.strs? (t : TomlTable) (k : String) : Option (Array String) :=
+  match t.get? k with
+  | some (.arr xs) => some xs
+  | _ => none
+
+def TomlTable.int? (t : TomlTable) (k : String) : Option Int :=
+  match t.get? k with
+  | some (.int n) => some n
+  | _ => none
+
+/-- Remove a `#` comment that is not inside a string. -/
+private def stripComment (line : String) : String := Id.run do
+  let mut inStr := false
+  let mut escaped := false
+  let mut out := ""
+  for ch in line.toList do
+    if inStr then
+      if escaped then escaped := false
+      else if ch == '\\' then escaped := true
+      else if ch == '"' then inStr := false
+    else if ch == '"' then inStr := true
+    else if ch == '#' then return out
+    out := out.push ch
+  return out
+
+/-- Parse a basic string starting at a quote; returns the string and the rest. -/
+private def parseString (cs : List Char) : Except String (String × List Char) := do
+  let '"' :: cs := cs | throw "expected a string"
+  let rec go (acc : String) : List Char → Except String (String × List Char)
+    | [] => throw "unterminated string"
+    | '"' :: rest => pure (acc, rest)
+    | '\\' :: c :: rest =>
+      let c' := match c with | 'n' => '\n' | 't' => '\t' | c => c
+      go (acc.push c') rest
+    | c :: rest => go (acc.push c) rest
+  go "" cs
+
+private def skipWs : List Char → List Char
+  | c :: rest => if c == ' ' || c == '\t' || c == '\n' || c == '\r' then skipWs rest else c :: rest
+  | [] => []
+
+private def parseValue (src : String) : Except String TomlValue := do
+  let cs := skipWs src.toList
+  match cs with
+  | '"' :: _ =>
+    let (s, rest) ← parseString cs
+    if !(skipWs rest).isEmpty then throw s!"unexpected text after string: {src}"
+    return .str s
+  | '[' :: rest =>
+    let mut xs := #[]
+    let mut cs := skipWs rest
+    let mut fuel := cs.length + 1
+    while fuel > 0 do
+      fuel := fuel - 1
+      match cs with
+      | ']' :: tail =>
+        if !(skipWs tail).isEmpty then throw s!"unexpected text after array: {src}"
+        return .arr xs
+      | _ =>
+        let (s, tail) ← parseString cs
+        xs := xs.push s
+        cs := skipWs tail
+        match cs with
+        | ',' :: tail => cs := skipWs tail
+        | ']' :: _ => pure ()
+        | _ => throw s!"expected , or ] in array: {src}"
+    throw s!"bad array: {src}"
+  | _ =>
+    let t := String.ofList cs |>.trimAscii.toString
+    if t == "true" then return .bool true
+    if t == "false" then return .bool false
+    match t.toInt? with
+    | some n => return .int n
+    | none => throw s!"unsupported value: {t}"
+
+/-- Parse a document of the TOML subset. -/
+def parseToml (text : String) : Except String TomlDoc := do
+  let mut doc : TomlDoc := {}
+  let mut current : Option (String × TomlTable) := none
+  let mut pending : Option (String × String) := none
+  let mut lineNo := 0
+  for raw in text.splitOn "\n" do
+    lineNo := lineNo + 1
+    let line := (stripComment raw).trimAscii.toString
+    -- continuation of a multi-line array
+    if let some (k, acc) := pending then
+      let acc := acc ++ " " ++ line
+      if line.endsWith "]" then
+        pending := none
+        let v ← parseValue acc
+        match current with
+        | some (n, t) => current := some (n, t.push (k, v))
+        | none => doc := { doc with top := doc.top.push (k, v) }
+      else pending := some (k, acc)
+      continue
+    if line.isEmpty then continue
+    if line.startsWith "[[" && line.endsWith "]]" then
+      if let some t := current then doc := { doc with tables := doc.tables.push t }
+      current := some (((line.drop 2).dropEnd 2).trimAscii.toString, #[])
+      continue
+    if line.startsWith "[" then throw s!"line {lineNo}: only [[table]] headers are supported"
+    let (key, value) ← match line.splitOn "=" with
+      | k :: v :: rest => pure (k.trimAscii.toString, ("=".intercalate (v :: rest)).trimAscii.toString)
+      | _ => throw s!"line {lineNo}: expected key = value"
+    if key.isEmpty then throw s!"line {lineNo}: empty key"
+    if value.startsWith "[" && !value.endsWith "]" then
+      pending := some (key, value)
+      continue
+    let v ← (parseValue value).mapError (s!"line {lineNo}: " ++ ·)
+    match current with
+    | some (n, t) => current := some (n, t.push (key, v))
+    | none => doc := { doc with top := doc.top.push (key, v) }
+  if pending.isSome then throw "unterminated array"
+  if let some t := current then doc := { doc with tables := doc.tables.push t }
+  return doc
+
+/-! ## Manifests -/
+
+structure Manifest where
+  name : String
+  author : String
+  language : String
+  protocol : Nat
+  capabilities : Array String
+  games : Array String
+  build : Option String
+  run : String
+  /-- Files and directories counted for the code size (default: the whole directory). -/
+  code : Array String
+deriving Inhabited
+
+def Manifest.parse (text : String) : Except String Manifest := do
+  let doc ← parseToml text
+  let t := doc.top
+  let req (k : String) : Except String String :=
+    match t.str? k with
+    | some s => pure s
+    | none => throw s!"skat-submission.toml: missing string {k}"
+  let reqs (k : String) : Except String (Array String) :=
+    match t.strs? k with
+    | some s => pure s
+    | none => throw s!"skat-submission.toml: missing list {k}"
+  let protocol ← match t.int? "protocol" with
+    | some n => pure n.toNat
+    | none => throw "skat-submission.toml: missing protocol"
+  return { name := ← req "name", author := ← req "author", language := ← req "language"
+           protocol, capabilities := ← reqs "capabilities", games := ← reqs "games"
+           build := t.str? "build", run := ← req "run", code := (t.strs? "code").getD #["."] }
+
+def manifestFile : String := "skat-submission.toml"
+
+def loadManifest (dir : System.FilePath) : IO Manifest := do
+  let path := dir / manifestFile
+  unless ← path.pathExists do throw (IO.userError s!"{path} not found")
+  match Manifest.parse (← IO.FS.readFile path) with
+  | .ok m => return m
+  | .error e => throw (IO.userError s!"{path}: {e}")
+
+/-! ## The registry -/
+
+inductive Source where
+  /-- A directory of this repository. -/
+  | path (dir : String)
+  /-- A GitHub repository at a pinned commit. -/
+  | repo (url rev : String)
+deriving Inhabited
+
+structure Entry where
+  name : String
+  source : Source
+deriving Inhabited
+
+private def isHex (s : String) : Bool := s.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
+
+/-- Is this a `https://github.com/<owner>/<repo>` URL? -/
+def isGitHubUrl (url : String) : Bool :=
+  let ok (s : String) := !s.isEmpty && s.all fun c => c.isAlphanum || c == '-' || c == '_' || c == '.'
+  match (url.dropPrefix? "https://github.com/").map (·.toString.splitOn "/") with
+  | some [owner, repo] => ok owner && ok repo
+  | _ => false
+
+def parseRegistry (text : String) : Except String (Array Entry) := do
+  let doc ← parseToml text
+  let mut out := #[]
+  for (header, t) in doc.tables do
+    if header != "submission" then throw s!"unknown table [[{header}]]"
+    let some name := t.str? "name" | throw "a submission without name"
+    if out.any (·.name == name) then throw s!"duplicate submission {name}"
+    match t.str? "path", t.str? "repo", t.str? "rev" with
+    | some p, none, none => out := out.push { name, source := .path p }
+    | none, some url, some rev =>
+      if !isGitHubUrl url then throw s!"{name}: repo must be https://github.com/<owner>/<repo>"
+      if rev.length != 40 || !isHex rev then throw s!"{name}: rev must be a full commit SHA"
+      out := out.push { name, source := .repo url rev }
+    | _, _, _ => throw s!"{name}: give either path, or repo and rev"
+  return out
+
+/-! ## Fetching and building -/
+
+/-- Run a shell command in a directory, failing on a non-zero exit code. -/
+def shell (cmd : String) (dir : System.FilePath) (quiet : Bool := false) : IO Unit := do
+  let out : IO.Process.Stdio := if quiet then .null else .inherit
+  let child ← IO.Process.spawn
+    { cmd := "sh", args := #["-c", cmd], cwd := dir, stdout := out, stderr := out }
+  let code ← child.wait
+  if code != 0 then throw (IO.userError s!"`{cmd}` in {dir} failed with exit code {code}")
+
+private def git (args : Array String) (dir : System.FilePath) : IO Unit := do
+  let out ← IO.Process.output { cmd := "git", args, cwd := dir }
+  if out.exitCode != 0 then
+    throw (IO.userError s!"git {" ".intercalate args.toList} failed: {out.stderr}")
+
+/--
+Check out a registry entry at its pinned commit under `cache`, without
+submodules and without running anything from it. Returns the directory.
+-/
+def fetchEntry (cache : System.FilePath) (name url rev : String) : IO System.FilePath := do
+  let dir := cache / s!"{name}-{rev.take 12}"
+  if ← (dir / manifestFile).pathExists then return dir
+  IO.FS.createDirAll dir
+  git #["init", "-q"] dir
+  git #["-c", "protocol.file.allow=never", "fetch", "-q", "--depth", "1", url, rev] dir
+  git #["-c", "core.hooksPath=/dev/null", "checkout", "-q", "--detach", "FETCH_HEAD"] dir
+  return dir
+
+/-- Directory of an entry, fetched if needed. `root` is this repository. -/
+def entryDir (root cache : System.FilePath) (e : Entry) : IO System.FilePath :=
+  match e.source with
+  | .path p => pure (root / p)
+  | .repo url rev => fetchEntry cache e.name url rev
+
+/-! ## Code size -/
+
+private def skippedDirs : List String :=
+  [".git", ".lake", "build", "target", "node_modules", "__pycache__", "dist", ".venv"]
+
+private partial def collect (p : System.FilePath) : IO (Array System.FilePath) := do
+  if ← p.isDir then
+    let mut out := #[]
+    for e in ← p.readDir do
+      if skippedDirs.contains e.fileName then continue
+      out := out ++ (← collect e.path)
+    return out
+  else if ← p.pathExists then return #[p]
+  else return #[]
+
+structure CodeSize where
+  files : Nat
+  /-- Non-blank lines of the text files. -/
+  lines : Nat
+  /-- Bytes of all text files, concatenated in path order and compressed with `gzip -9`. -/
+  gzipBytes : Nat
+deriving Inhabited
+
+/--
+Code size of a submission: the files named by `code` (relative to `dir`;
+`..` is only allowed for directories of this repository, `local`), skipping
+build directories and binary files.
+-/
+def codeSize (dir : System.FilePath) (code : Array String) (isLocal : Bool) : IO CodeSize := do
+  let mut found : Array System.FilePath := #[]
+  for c in code do
+    if !isLocal && (c.splitOn "/").contains ".." then
+      throw (IO.userError s!"code path {c} leaves the submission directory")
+    found := found ++ (← collect (dir / c))
+  let files := (found.map toString).qsort (· < ·) |>.toList.eraseDups
+  let mut lines := 0
+  let mut texts : Array String := #[]
+  for f in files do
+    let bytes ← IO.FS.readBinFile f
+    let some text := String.fromUTF8? bytes | continue
+    if bytes.toList.contains 0 then continue
+    texts := texts.push text
+    lines := lines + (text.splitOn "\n" |>.filter fun l => !l.trimAscii.isEmpty).length
+  let child ← IO.Process.spawn
+    { cmd := "gzip", args := #["-9", "-n", "-c"], stdin := .piped, stdout := .piped, stderr := .null }
+  let (stdin, child) ← child.takeStdin
+  let reader ← IO.asTask (prio := .dedicated) child.stdout.readBinToEnd
+  for t in texts do stdin.putStr t
+  stdin.flush
+  let out ← IO.ofExcept reader.get
+  let _ ← child.wait
+  return { files := texts.size, lines, gzipBytes := out.size }
+
+end Skat.League

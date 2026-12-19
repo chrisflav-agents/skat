@@ -1,0 +1,24 @@
+# Registry of the Skat engine leaderboard.
+#
+# Every entry is a submission: a program speaking the protocol of
+# docs/protocol.md, with a skat-submission.toml at its root. Entries of other
+# authors live in their own GitHub repositories, pinned to a full commit SHA:
+#
+#   [[submission]]
+#   name = "my-engine"
+#   repo = "https://github.com/<owner>/<repo>"
+#   rev = "<full commit SHA>"
+#
+# Entries of this repository give a path instead.
+
+[[submission]]
+name = "reference-solver"
+path = "examples/reference-solver"
+
+[[submission]]
+name = "house"
+path = "examples/house"
+
+[[submission]]
+name = "random-python"
+path = "examples/random-python"

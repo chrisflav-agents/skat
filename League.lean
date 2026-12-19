@@ -1,0 +1,291 @@
+import Skat.League.Conformance
+
+open Lean (Json)
+open Skat Skat.League Skat.Protocol
+
+/-! `skat-league`: the harness of the Skat engine leaderboard (see the README). -/
+
+structure Options where
+  registry : String := "submissions.toml"
+  only : Array String := #[]
+  paths : Array String := #[]
+  cfg : Config := {}
+  json : Option String := none
+  markdown : Option String := none
+  build : Bool := true
+  cache : String := ".league"
+  transcripts : Option String := none
+  transcript : Option String := none
+deriving Inhabited
+
+def usage : String :=
+  "usage: skat-league <command> [options]
+
+commands:
+  run           run the submissions of the registry (or --path DIRS) in the leagues
+  conformance   run the conformance suite against one submission (--path DIR or --only NAME)
+  list          list the registry
+  fetch         check out the registry entries at their pinned commits
+
+options:
+  --registry FILE    registry (default submissions.toml)
+  --only A,B         only these registry entries
+  --path DIR         a submission directory instead of the registry (repeatable)
+  --leagues L        comma separated: open, play, bidding, full (default all)
+  --games G          game patterns of open positions and play games (default suit,grand,null)
+  --positions N      open-league positions per game pattern (default 9)
+  --deals N          deals per game pattern (play) or in total (bidding, full) (default 4)
+  --seed N           random seed (default 1)
+  --parallel N       deals played at the same time (default 1)
+  --timeout MS       time limit per answer (default 10000)
+  --hello-timeout MS time limit for the start and handshake (default 30000)
+  --json FILE        write the results as JSON
+  --markdown FILE    write the results as Markdown tables
+  --no-build         do not run the build commands
+  --cache DIR        checkouts of registry entries (default .league)
+  --transcripts DIR  record every message of every submission (run)
+  --transcript FILE  record every message (conformance)
+  --quiet            discard the submissions' stderr"
+
+def splitList (s : String) : Array String :=
+  ((s.splitOn ",").map (·.trimAscii.toString) |>.filter (· ≠ "")).toArray
+
+def parseOptions : List String → Options → Except String Options
+  | [], o => .ok o
+  | "--no-build" :: rest, o => parseOptions rest { o with build := false }
+  | "--quiet" :: rest, o => parseOptions rest { o with cfg.limits.stderr := false }
+  | flag :: value :: rest, o => do
+    let num : Except String Nat := match value.toNat? with
+      | some n => .ok n
+      | none => .error s!"{flag} expects a number"
+    let o ← match flag with
+      | "--registry" => pure { o with registry := value }
+      | "--only" => pure { o with only := splitList value }
+      | "--path" => pure { o with paths := o.paths.push value }
+      | "--leagues" => pure { o with cfg.leagues := splitList value }
+      | "--games" => pure { o with cfg.games := splitList value }
+      | "--positions" => do pure { o with cfg.positions := ← num }
+      | "--deals" => do pure { o with cfg.deals := ← num }
+      | "--seed" => do pure { o with cfg.seed := ← num }
+      | "--parallel" => do pure { o with cfg.parallel := max 1 (← num) }
+      | "--timeout" => do pure { o with cfg.limits.requestMs := ← num }
+      | "--hello-timeout" => do pure { o with cfg.limits.helloMs := ← num }
+      | "--json" => pure { o with json := some value }
+      | "--markdown" => pure { o with markdown := some value }
+      | "--cache" => pure { o with cache := value }
+      | "--transcripts" => pure { o with transcripts := some value }
+      | "--transcript" => pure { o with transcript := some value }
+      | _ => .error s!"unknown option {flag}"
+    parseOptions rest o
+  | [flag], _ => .error s!"unknown or incomplete option {flag}"
+
+/-- A submission to run: its directory, whether it belongs to this repository, its source. -/
+structure Target where
+  dir : System.FilePath
+  isLocal : Bool
+  source : Json
+
+def targets (o : Options) : IO (Array Target) := do
+  if !o.paths.isEmpty then
+    return o.paths.map fun (p : String) => { dir := p, isLocal := true, source := Json.mkObj [("path", Json.str p)] }
+  let entries ← match parseRegistry (← IO.FS.readFile o.registry) with
+    | .ok es => pure es
+    | .error e => throw (IO.userError s!"{o.registry}: {e}")
+  let entries := if o.only.isEmpty then entries else entries.filter (o.only.contains ·.name)
+  for n in o.only do
+    if !entries.any (·.name == n) then throw (IO.userError s!"no registry entry {n}")
+  let root ← IO.currentDir
+  entries.mapM fun e => do
+    let dir ← entryDir root o.cache e
+    let source := match e.source with
+      | .path p => Json.mkObj [("path", Json.str p)]
+      | .repo url rev => Json.mkObj [("repo", Json.str url), ("rev", Json.str rev)]
+    return { dir, isLocal := e.source matches .path _, source }
+
+/-! ## Markdown -/
+
+def get (j : Json) (path : List String) : Json :=
+  path.foldl (fun j k => (j.getObjVal? k).toOption.getD .null) j
+
+def fmt (j : Json) : String :=
+  match j with
+  | .null => "–"
+  | .str s => s
+  | .num n => toString n
+  | .bool b => toString b
+  | j => j.compress
+
+def row (cells : List String) : String := "| " ++ " | ".intercalate cells ++ " |"
+
+def table (header : List String) (rows : Array (List String)) : String :=
+  "\n".intercalate ([row header, row (header.map fun _ => "---")] ++ rows.toList.map row)
+
+def openCell (j : Json) : String :=
+  let c := get j ["correct"]
+  let n := get j ["positions"]
+  if n == .null then "–" else s!"{fmt c}/{fmt n}"
+
+def diffCell (j : Json) : String :=
+  if get j ["diff"] == .null then "–"
+  else s!"{fmt (get j ["diff", "mean"])} ± {fmt (get j ["diff", "stderr"])}"
+
+def markdown (res : Json) (cfg : Config) : String := Id.run do
+  let subs := match get res ["submissions"] with
+    | .arr xs => xs
+    | _ => #[]
+  let mut out := s!"Seed {cfg.seed}; game patterns {", ".intercalate cfg.games.toList}; " ++
+    s!"{cfg.positions} open positions per pattern; {cfg.deals} deals per match.\n"
+  out := out ++ "\n### Submissions\n\n" ++ table
+    ["Submission", "Language", "Capabilities", "Games", "Lines", "gzip bytes", "Peak memory (MB)", "Failures"]
+    (subs.map fun s =>
+      [fmt (get s ["name"]), fmt (get s ["language"]),
+       ", ".intercalate ((match get s ["capabilities"] with | .arr xs => xs.toList.map fmt | _ => [])),
+       ", ".intercalate ((match get s ["games"] with | .arr xs => xs.toList.map fmt | _ => [])),
+       fmt (get s ["code", "lines"]), fmt (get s ["code", "gzip_bytes"]),
+       (match get s ["peak_memory_kb"] with
+        | .num n => toString (round2 (n.toFloat / 1024.0))
+        | _ => "–"),
+       fmt (get s ["failures"])])
+  let inLeague (l : String) := subs.filter fun s => get s ["leagues", l] != .null
+  let openSubs := inLeague "open"
+  if !openSubs.isEmpty then
+    let groups := #["suit", "grand", "null"]
+    out := out ++ "\n\n### Open league (double dummy, checked against the reference solver)\n\n" ++
+      table (["Submission", "Correct", "Wrong", "Failed", "Median ms", "p95 ms"] ++ groups.toList)
+      (openSubs.map fun s =>
+        let o := get s ["leagues", "open"]
+        [fmt (get s ["name"]), openCell (get o ["summary"]), fmt (get o ["summary", "wrong"]),
+         fmt (get o ["summary", "failed"]), fmt (get o ["summary", "time", "median_ms"]),
+         fmt (get o ["summary", "time", "p95_ms"])] ++
+        groups.toList.map fun g => openCell (get o ["by_game", g]))
+  for (l, title) in [("play", "Play league (contracts set by the harness)"),
+      ("bidding", "Bidding league (house agent plays the cards)"), ("full", "Full league")] do
+    let ss := inLeague l
+    if ss.isEmpty then continue
+    out := out ++ s!"\n\n### {title}\n\nPoints are Seeger-Fabian points per seat-game; Δ is the " ++
+      "submission minus the house agent on the same deals and seats.\n\n"
+    if l == "play" then
+      out := out ++ table (["Submission", "Δ per game", "Points/game", "House points/game",
+          "Invalid", "Median ms", "p95 ms"] ++ cfg.games.toList)
+        (ss.map fun s =>
+          let m := get s ["leagues", l]
+          [fmt (get s ["name"]), diffCell m, fmt (get m ["points_per_game"]),
+           fmt (get m ["house_points_per_game"]), fmt (get m ["invalid"]),
+           fmt (get m ["time_play", "median_ms"]), fmt (get m ["time_play", "p95_ms"])] ++
+          cfg.games.toList.map fun g => diffCell (get m ["by_game", g]))
+    else
+      out := out ++ table ["Submission", "Δ per game", "Points/game", "House points/game",
+          "Declared (won)", "House declared (won)", "Invalid", "Median ms bidding", "Median ms play"]
+        (ss.map fun s =>
+          let m := get s ["leagues", l]
+          [fmt (get s ["name"]), diffCell m, fmt (get m ["points_per_game"]),
+           fmt (get m ["house_points_per_game"]),
+           s!"{fmt (get m ["declared"])} ({fmt (get m ["declared_won"])})",
+           s!"{fmt (get m ["house_declared"])} ({fmt (get m ["house_declared_won"])})",
+           fmt (get m ["invalid"]), fmt (get m ["time_bidding", "median_ms"]),
+           fmt (get m ["time_play", "median_ms"])])
+  return out ++ "\n"
+
+/-! ## Commands -/
+
+def runOne (o : Options) (t : Target) (graded : IO (Array Graded)) : IO Json := do
+  let m ← loadManifest t.dir
+  IO.eprintln s!"== {m.name} ({t.dir})"
+  if o.build then
+    if let some b := m.build then
+      IO.eprintln s!"  build: {b}"
+      shell b t.dir
+  let code ← codeSize t.dir m.code t.isLocal
+  let transcript := o.transcripts.map fun d => System.FilePath.mk d / s!"{m.name}.jsonl"
+  if let some d := o.transcripts then IO.FS.createDirAll d
+  let (c, hello) ← Client.start m.name { run := m.run, dir := t.dir } o.cfg.limits transcript
+  let base : List (String × Json) :=
+    [("name", Json.str m.name), ("author", Json.str m.author), ("language", Json.str m.language),
+     ("source", t.source),
+     ("code", Json.mkObj [("files", Lean.toJson code.files), ("lines", Lean.toJson code.lines),
+       ("gzip_bytes", Lean.toJson code.gzipBytes)])]
+  match hello with
+  | .error e =>
+    IO.eprintln s!"  handshake failed: {e}"
+    let _ ← c.close
+    return Json.mkObj (base ++ [("error", Json.str e), ("capabilities", Json.arr #[]),
+      ("games", Json.arr #[])])
+  | .ok hello =>
+    let mut leagues : List (String × Json) := []
+    for l in o.cfg.leagues do
+      if !capableOf hello l then continue
+      IO.eprintln s!"  {l} league"
+      let r ← if l == "open" then runOpen c hello (← graded) else runMatch c hello o.cfg l
+      leagues := leagues ++ [(l, r)]
+    let _ ← c.close
+    return Json.mkObj (base ++
+      [("capabilities", Lean.toJson hello.capabilities), ("games", Lean.toJson hello.games),
+       ("peak_memory_kb", Lean.toJson (← c.peakKb.get)),
+       ("failures", Lean.toJson (← c.failures.get).size),
+       ("leagues", Json.mkObj leagues)])
+
+def runCmd (o : Options) : IO UInt32 := do
+  let ts ← targets o
+  let patterns ← o.cfg.games.mapM fun g => match patternOf? g with
+    | some p => pure (g, p)
+    | none => throw (IO.userError s!"unknown game pattern {g}")
+  -- the open-league positions and their exact values, computed once when first needed
+  let cache ← IO.mkRef (none : Option (Array Graded))
+  let graded : IO (Array Graded) := do
+    if let some g ← cache.get then return g
+    let g ← gradePositions (openPositions patterns o.cfg.positions o.cfg.seed)
+    cache.set (some g)
+    return g
+  let mut subs := #[]
+  for t in ts do
+    subs := subs.push (← runOne o t graded)
+  let res := Json.mkObj [("protocol", Lean.toJson version), ("lean", Json.str Lean.versionString),
+    ("config", Json.mkObj [("leagues", Lean.toJson o.cfg.leagues), ("games", Lean.toJson o.cfg.games),
+      ("positions", Lean.toJson o.cfg.positions), ("deals", Lean.toJson o.cfg.deals),
+      ("seed", Lean.toJson o.cfg.seed), ("timeout_ms", Lean.toJson o.cfg.limits.requestMs)]),
+    ("submissions", Json.arr subs)]
+  if let some f := o.json then IO.FS.writeFile f (res.pretty ++ "\n")
+  let md := markdown res o.cfg
+  if let some f := o.markdown then IO.FS.writeFile f md
+  IO.println md
+  return 0
+
+def conformanceCmd (o : Options) : IO UInt32 := do
+  let ts ← targets o
+  let some t := ts[0]? | throw (IO.userError "conformance needs --path DIR or --only NAME")
+  if ts.size > 1 then throw (IO.userError "conformance runs one submission at a time")
+  let m ← loadManifest t.dir
+  if o.build then
+    if let some b := m.build then shell b t.dir
+  let ok ← conformance { run := m.run, dir := t.dir } o.cfg.limits (some m) o.transcript
+  return if ok then 0 else 1
+
+def main (args : List String) : IO UInt32 := do
+  let (cmd, rest) := match args with
+    | c :: r => (c, r)
+    | [] => ("help", [])
+  let o ← match parseOptions rest {} with
+    | .ok o => pure o
+    | .error e =>
+      IO.eprintln e
+      IO.eprintln usage
+      return 2
+  match cmd with
+  | "run" => runCmd o
+  | "conformance" => conformanceCmd o
+  | "list" | "fetch" =>
+    let entries ← match parseRegistry (← IO.FS.readFile o.registry) with
+      | .ok es => pure es
+      | .error e => throw (IO.userError s!"{o.registry}: {e}")
+    for e in entries do
+      match e.source with
+      | .path p => IO.println s!"{e.name}\t{p}"
+      | .repo url rev =>
+        if cmd == "fetch" then
+          let dir ← fetchEntry o.cache e.name url rev
+          IO.println s!"{e.name}\t{dir}"
+        else IO.println s!"{e.name}\t{url}@{rev}"
+    return 0
+  | _ =>
+    IO.println usage
+    return if cmd == "help" || cmd == "--help" then 0 else 2
