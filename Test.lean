@@ -441,9 +441,39 @@ def testRegistry : TestM Unit := do
   check "registry needs a GitHub repo" (bad s!"repo = \"https://example.com/o/r\"\nrev = \"{sha}\"")
   check "registry needs one source" (bad s!"path = \"x\"\nrepo = \"https://github.com/o/r\"\nrev = \"{sha}\"")
 
+  -- names become file names
+  for name in ["../x", "a/b", ".", "..", "", ".hidden", "-x", "a b"] do
+    check s!"registry rejects the name {name.quote}"
+      (parseRegistry s!"[[submission]]\nname = {name.quote}\npath = \"x\"\n").toOption.isNone
+    check s!"manifest rejects the name {name.quote}"
+      (Manifest.parse (manifest.replace "name = \"x\"" s!"name = {name.quote}")).toOption.isNone
+  for name in ["a", "my-engine_2.0", "X1"] do
+    check s!"accepts the name {name}" (validName name)
+
 /-- Run a shell command, ignoring its output. -/
 def sh (cmd : String) : IO Unit := do
   let _ ← IO.Process.output { cmd := "sh", args := #["-c", cmd] }
+
+open Skat.League in
+def testCodeSize : TestM Unit := do
+  let dir ← IO.FS.createTempDir
+  let q := dir.toString.quote
+  sh s!"cd {q} && mkdir src && printf 'a\\nb\\n\\nc\\n' > src/main.x && ln -s . src/loop && \
+    ln -s /dev/zero src/zero && ln -s /etc/passwd passwd && mkfifo src/fifo && ln -s / root && \
+    head -c 2000000 /dev/zero | tr '\\0' 'a' > src/big"
+  let start ← IO.monoMsNow
+  let size ← (some <$> codeSize dir #["."] false).toBaseIO
+  let ms := (← IO.monoMsNow) - start
+  match size with
+  | .ok (some s) =>
+    check "code size skips links, devices, pipes and big files" (s.files == 1 && s.lines == 3)
+      s!"{s.files} files, {s.lines} lines"
+  | _ => check "code size skips links, devices, pipes and big files" false "error"
+  check "code size is quick" (ms < 5000) s!"{ms} ms"
+  for c in ["root/etc", "/etc", "../x", "passwd"] do
+    let r ← (codeSize dir #[c] false).toBaseIO
+    check s!"code path {c} must stay inside a remote submission" (r matches .error _)
+  sh s!"rm -rf {q}"
 
 /-- A submission written in `sh`, in a temporary directory. -/
 def shSubmission (body : String) : IO Skat.League.Command := do
@@ -534,6 +564,7 @@ def main : IO UInt32 := do
     testNetworks
     testProtocol
     testRegistry
+    testCodeSize
     testClient).run {}
   IO.println s!"{t.passed} passed, {t.failed} failed"
   return if t.failed == 0 then 0 else 1
