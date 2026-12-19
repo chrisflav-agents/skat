@@ -74,6 +74,10 @@ jobs:
   site:
     needs: league
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # the last successful Leaderboard run
+      actions: read
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -91,44 +95,27 @@ jobs:
           path: ${{ runner.temp }}/new
 
       # The history of results lives on the published site. It is never
-      # dropped by accident: a new history starts only if the site has no
-      # runs.json (HTTP 404, the first deployment) or on request
-      # (fresh-history); any other error, and any run file that cannot be
-      # fetched, fails the job.
+      # dropped by accident (scripts/fetch_published_runs.sh): a new history
+      # starts only on request (fresh-history), or if the site has no
+      # runs.json (HTTP 404) and no Leaderboard run has succeeded before (the
+      # first deployment). The requests carry the run id as a query, so that
+      # the CDN of GitHub Pages (which caches for 10 minutes) cannot answer
+      # with an old runs.json; a history without the last successful run
+      # fails the job.
       - name: Fetch the published results
         env:
           SITE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
           FRESH: ${{ github.event_name == 'workflow_dispatch' && inputs.fresh-history }}
+          GH_TOKEN: ${{ github.token }}
+          BUST: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
-          set -o pipefail
-          runs="$RUNNER_TEMP/runs"
-          mkdir -p "$runs"
-          old=0
-          if [ "$FRESH" = true ]; then
-            echo "fresh-history requested: starting a new history"
-          else
-            code=$(curl -sSL --retry 3 -o "$RUNNER_TEMP/runs.json" -w '%{http_code}' "$SITE/data/runs.json") || {
-              echo "cannot reach $SITE/data/runs.json"; exit 1; }
-            case "$code" in
-              200)
-                jq -e 'type == "array" and all(.[]; type == "string")' "$RUNNER_TEMP/runs.json" > /dev/null || {
-                  echo "$SITE/data/runs.json is not a list of file names"; exit 1; }
-                old=$(jq length "$RUNNER_TEMP/runs.json")
-                jq -r '.[]' "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/runs.txt"
-                while read -r f; do
-                  if ! printf '%s\n' "$f" | grep -qE '^[A-Za-z0-9][A-Za-z0-9._-]*\.json$'; then
-                    echo "invalid run file name in runs.json: $f"; exit 1
-                  fi
-                  curl -fsSL --retry 3 "$SITE/data/runs/$f" -o "$runs/$f" || { echo "cannot fetch run $f"; exit 1; }
-                done < "$RUNNER_TEMP/runs.txt"
-                ;;
-              404) echo "no published results at $SITE (404): starting a new history";;
-              *) echo "fetching $SITE/data/runs.json failed with HTTP $code"; exit 1;;
-            esac
-          fi
-          echo "$old" > "$RUNNER_TEMP/old-count"
-          cp "$RUNNER_TEMP"/new/*.json "$runs/"
-          ls "$runs"
+          LAST_SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/leaderboard.yml/runs?status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // ""')
+          echo "last successful Leaderboard run: ${LAST_SHA:-none}"
+          export LAST_SHA
+          scripts/fetch_published_runs.sh "$SITE" "$RUNNER_TEMP/runs" "$RUNNER_TEMP/old-count"
+          cp "$RUNNER_TEMP"/new/*.json "$RUNNER_TEMP/runs/"
+          ls "$RUNNER_TEMP/runs"
 
       - name: Build the site
         run: |

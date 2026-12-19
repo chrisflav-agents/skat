@@ -69,6 +69,11 @@ jobs:
           .lake/build/bin/skat-site --runs "$RUNNER_TEMP/runs" --out "$RUNNER_TEMP/site"
           test -s "$RUNNER_TEMP/site/index.html"
 
+      # The Leaderboard workflow's fetch of the published history, against a
+      # local web server.
+      - name: Fetching the published history
+        run: tests/fetch-runs/test.sh
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: site-preview

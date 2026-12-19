@@ -187,14 +187,17 @@ is still the best place to run other people's code.
 ### CI and security
 
 - **`ci.yml`** (every push and pull request, `contents: read`): build, tests (including the site
-  generator on `tests/site/runs` and the container path of the harness against the mock
+  generator on `tests/site/runs`, the fetch of the published history and the container path of the harness against the mock
   `tests/mock-docker/docker`), conformance and a smoke run of the examples, and a job with real
   Docker that runs the examples, `tests/sandbox-probe` and `tests/memory-hog` in the sandbox.
 - **`leaderboard.yml`** (every push to `master`, and by hand): the `league` job runs every
   registry entry in the sandbox (`contents: read`, no secrets) and uploads the results; the
-  `site` job, which runs no submission code, adds them to the history and builds the site (a new
-  history starts only if the site answers 404 for `data/runs.json` or when dispatched with
-  `fresh-history`; any other error fails, and a site with fewer runs is not deployed); the
+  `site` job, which runs no submission code, adds them to the history and builds the site
+  (`scripts/fetch_published_runs.sh`, tested by `tests/fetch-runs/test.sh`: a new history starts
+  only when dispatched with `fresh-history`, or if the site answers 404 for `data/runs.json` and
+  no Leaderboard run has succeeded before; every request carries the run id as a query, so the
+  CDN of GitHub Pages, which caches for 10 minutes, cannot serve an old copy; a history without
+  the last successful run, any other error and a site with fewer runs are not deployed); the
   `deploy` job, the only one with `pages: write` and `id-token: write`, publishes it with
   `actions/deploy-pages`. The history of results lives on the published site itself
   (`data/runs.json`, `data/runs/*.json`, fetched before every build): CI never needs a token
