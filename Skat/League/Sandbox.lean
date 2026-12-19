@@ -125,7 +125,8 @@ The arguments of `docker run` for one process: `name` names the container,
 -/
 def runArgs (c : Container) (name cidfile marker run : String) : Array String :=
   let cfg := c.config
-  #["run", "-i", "--name", name, "--label", containerLabel, "--cidfile", cidfile,
+  -- `--pull never`: an image that was not built here must not come from a registry
+  #["run", "-i", "--pull", "never", "--name", name, "--label", containerLabel, "--cidfile", cidfile,
     "--network", "none",
     "--cpus", cfg.cpus,
     "--memory", s!"{cfg.memoryMb}m", "--memory-swap", s!"{cfg.memoryMb}m",

@@ -21,6 +21,7 @@ lake test         # skat-test
 | `skat-bench` | solver benchmark; the checksum must not change when the solver is optimized |
 | `skat-eval` | replay and evaluation against ISS game records, export of training data (`scripts/train.py`) |
 | `skat-league` | the harness of the engine leaderboard |
+| `skat-site` | the leaderboard website, generated from the harness's results |
 | `reference-solver`, `skat-house` | the leaderboard entries of this repository (`examples/`) |
 
 The library lives in `Skat/`: cards and rules (`Card`, `Rules`, `Contract`, `State`), the engine
@@ -32,6 +33,8 @@ The Haskell implementation this project started from was removed in favour of th
 can be found in the history up to commit `cf8c2bb`.
 
 ## Skat engine leaderboard
+
+**Results: <https://chrisflav.github.io/skat/>** (with the methods, and how to submit).
 
 The leaderboard compares Skat engines written in any language. A submission is a program that
 speaks a small JSON-lines protocol on stdin and stdout, specified in
@@ -66,11 +69,10 @@ information Monte Carlo with 8 worlds per card; it is deterministic for a seed.
 
 ### Submitting
 
-> **Warning.** `skat-league run` and `conformance` execute arbitrary code: the `build` and `run`
-> commands of every submission they are given, including registry entries from other people's
-> repositories; `fetch` (and `run`) check those repositories out. Nothing is sandboxed yet, and
-> network and memory limits are not enforced. Use the harness only in a disposable VM or container
-> without credentials, never on a machine you care about.
+> **Warning.** With `--path` the harness runs the `build` and `run` commands of the given
+> directories as local processes, without the sandbox (no network, memory or file isolation):
+> use it for your own code only. Registry entries run in containers by default
+> (`--sandbox docker`, see [Fair play](#fair-play)).
 
 Submissions live in their authors' own repositories; this repository only keeps the registry
 [`submissions.toml`](submissions.toml).
@@ -94,9 +96,17 @@ Submissions live in their authors' own repositories; this repository only keeps 
    run = "target/release/my-engine"
    # optional: what counts for the code size (default: the whole repository)
    code = ["src"]
+   # optional: the base image of the sandbox, one of python, lean, rust, c, cpp,
+   # haskell, go, java (default: guessed from language) ...
+   image = "rust"
+   # ... or a Dockerfile of your own (then `run` starts in its WORKDIR)
+   # dockerfile = "Dockerfile"
    ```
 
-   `capabilities` and `games` must agree with the handshake.
+   `capabilities` and `games` must agree with the handshake. For the sandbox, the harness
+   builds an image: from your `dockerfile`, or `FROM` the base image of `image`, copying the
+   repository to `/submission` and running `build` there (with network access, at most 30
+   minutes). `run` then runs in that image (see [Fair play](#fair-play)).
 3. Test it locally with a checkout of this repository:
 
    ```sh
@@ -108,7 +118,8 @@ Submissions live in their authors' own repositories; this repository only keeps 
    `conformance` runs the conformance suite (handshake, unknown messages, every declared
    capability on every supported game type, time limits, exit after `bye`); `run` runs the leagues
    your program can enter and prints the results table (`--json`, `--markdown` write them to
-   files, `skat-league help` lists the options).
+   files, `skat-league help` lists the options). With Docker installed, add `--sandbox docker`
+   to build and run it exactly as on the leaderboard.
 4. Open a pull request here that adds one entry to `submissions.toml`, pinned to a full commit:
 
    ```toml
@@ -119,42 +130,77 @@ Submissions live in their authors' own repositories; this repository only keeps 
    ```
 
    An update is a pull request that bumps `rev`. The harness checks the commit out (`git fetch` of
-   that commit, no submodules, no hooks), runs `build` and then `run`.
+   that commit, no submodules, no hooks), builds the image and runs it. CI runs the conformance
+   suite and short leagues for every added or bumped entry in the sandbox and posts the results
+   on the pull request (see [CI and security](#ci-and-security)).
 
 ### Fair play
 
-- No network access while the program runs; the build may fetch dependencies. **Not enforced
-  yet.**
-- Time limit: 10 s per answer, 30 s for the start of the program and the handshake. A program
-  that exceeds it is killed (with everything it started) and restarted; its answer is replaced by
-  the house agent's and counted as a failure. Enforced.
-- Memory: at most 2 GiB resident. The peak is measured and reported. **Not enforced yet.**
-- Every seat of every game is a fresh process. A program must not keep state between tables or
-  share anything with other processes (files, sockets, ...): copies of a submission at one table,
-  or at the same deal in another seating, must not learn about each other. Today only the fresh
-  processes are enforced; the containerised runs must also keep the processes of different seats
-  apart (no shared writable files, no IPC). The open league uses one process for all its
-  positions, which is harmless there: they are fully open.
-- Deterministic for the `seed` the harness passes in `start`, no reading of files outside the
-  submission directory, no interference with the harness or other submissions.
-- Submissions are run as untrusted code: today on the maintainer's machine (in a disposable VM)
-  or in CI for the examples of this repository only; containerised runs with fixed CPU and memory,
-  no network and separated seat processes are planned, together with a static leaderboard page and
-  scheduled tournaments.
+Registry entries are built and run in containers (`--sandbox docker`, `Skat/League/Sandbox.lean`;
+any runtime with Docker's command line works, `--docker podman`):
+
+- **No network** while the program runs (`--network none`); the build may fetch dependencies.
+- **Limits**: 1 CPU, 2 GiB of memory without swap, 256 processes and threads per container
+  (`--cpus`, `--memory-mb`, `--pids`). A program over the memory limit is killed by the kernel;
+  the harness reports the out-of-memory kill (`oom_kills`), its answer counts as failed and the
+  next request starts it again. The peak memory of the container (cgroup, including page cache)
+  is reported.
+- **Time**: 10 s per answer, 30 s for the start of the container and the handshake, 30 minutes
+  for the build. A program that misses a deadline is stopped with `docker kill` (which stops
+  everything in the container), and restarted; its answer is replaced by the house agent's and
+  counted as a failure.
+- **Isolation**: every seat of every game is a container of its own with a read-only root
+  filesystem and a private `/tmp` (`tmpfs`, 256 MiB): copies of a submission at one table, or at
+  the same deal in another seating, share no files, memory or processes. All capabilities are
+  dropped, `no-new-privileges` is set, Docker's default seccomp profile applies and the program
+  runs as user `nobody`. The images are never pulled from a registry (`--pull never`). The open
+  league uses one container for all its positions, which is harmless there: they are fully open.
+- Deterministic for the `seed` the harness passes in `start`, no state between tables, no
+  interference with the harness or other submissions.
+
+`tests/sandbox-probe` checks all of this from inside a container (CI runs it with real Docker),
+and `tests/memory-hog` checks the out-of-memory kill. With `--path` the default is
+`--sandbox none`: local processes, killed with their process group, and none of these limits.
 
 ### Running the leaderboard
 
-> **Warning.** This builds and runs the code of every registry entry. Run it only in a disposable
-> VM or container (see [Submitting](#submitting)); network and memory limits are not enforced
-> yet.
-
 ```sh
 .lake/build/bin/skat-league run --json results.json --markdown results.md
+.lake/build/bin/skat-site --runs DIR --out site   # DIR holds one results JSON per run
 ```
 
-runs every registry entry in every league it can enter (`--only NAME,...`, `--leagues`,
-`--games`, `--positions`, `--deals`, `--seed` narrow it down). Remote entries are checked out
-under `.league/`.
+runs every registry entry in every league it can enter, in the sandbox (`--only NAME,...`,
+`--leagues`, `--games`, `--positions`, `--deals`, `--seed` narrow it down), and builds the
+website from the results. Remote entries are checked out under `.league/`. Docker is needed;
+the sandbox narrows what a submission can do, but a container is not a VM: a disposable machine
+is still the best place to run other people's code.
+
+### CI and security
+
+- **`ci.yml`** (every push and pull request, `contents: read`): build, tests (including the site
+  generator on `tests/site/runs` and the container path of the harness against the mock
+  `tests/mock-docker/docker`), conformance and a smoke run of the examples, and a job with real
+  Docker that runs the examples, `tests/sandbox-probe` and `tests/memory-hog` in the sandbox.
+- **`leaderboard.yml`** (every push to `master`, and by hand): the `league` job runs every
+  registry entry in the sandbox (`contents: read`, no secrets) and uploads the results; the
+  `site` job, which runs no submission code, adds them to the history and builds the site; the
+  `deploy` job, the only one with `pages: write` and `id-token: write`, publishes it with
+  `actions/deploy-pages`. The history of results lives on the published site itself
+  (`data/runs.json`, `data/runs/*.json`, fetched before every build): CI never needs a token
+  that can write to the repository, and every run's JSON stays downloadable. Each run's results
+  are also kept as a workflow artifact for 90 days.
+- **`submission-pr.yml`** (pull requests that change `submissions.toml`): finds the added and
+  bumped entries (`skat-league changed --base`), runs the conformance suite and short leagues for
+  them in the sandbox and uploads the results. It runs untrusted code, so it uses
+  `pull_request` (never `pull_request_target`) with a read-only token and no secrets.
+- **`submission-pr-comment.yml`** (`workflow_run` after the above): posts the results as a
+  comment on the pull request. It has `pull-requests: write` but never checks out or runs code
+  of the pull request: it only reads the artifact, treats it as untrusted text, and comments
+  only on the pull request whose head is the commit that was checked.
+
+**One-time setup** of the website: Settings → Pages → Build and deployment → Source:
+**GitHub Actions**. The workflow `workflow_run` only runs from the default branch, so the
+comment job works once it is merged.
 
 ## License
 
