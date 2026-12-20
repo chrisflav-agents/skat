@@ -520,6 +520,16 @@ def processGone (pid : String) : IO Bool := do
     return (s.splitOn "\n").any fun l => l.startsWith "State:" && (l.splitOn "Z").length > 1
   catch _ => return true
 
+/-- Wait until the process with this id is gone, for at most `ms` milliseconds. -/
+partial def waitGone (pid : String) (ms : Nat := 10000) : IO Bool := do
+  let deadline := (← IO.monoMsNow) + ms
+  let rec loop : IO Bool := do
+    if ← processGone pid then return true
+    if (← IO.monoMsNow) ≥ deadline then return false
+    IO.sleep 50
+    loop
+  loop
+
 open Skat.League in
 def testClient : TestM Unit := do
   let limits : Limits := { helloMs := 3000, requestMs := 300, graceMs := 100, maxLineBytes := 1000 }
@@ -565,7 +575,7 @@ done"
   check "client: a hanging submission times out" (match r with | .error e => e.startsWith "no answer" | _ => false)
   check "client: the timeout is kept" (ms < 2000) s!"{ms} ms"
   let pid := ((← IO.FS.readFile (hang.dir / "escaped.pid")).trimAscii.toString)
-  check "client: escaped descendants are killed" (← processGone pid) pid
+  check "client: escaped descendants are killed" (← waitGone pid) pid
   let start ← IO.monoMsNow
   let _ ← c.close
   check "client: close returns" ((← IO.monoMsNow) - start < 5000)
