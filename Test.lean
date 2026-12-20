@@ -879,7 +879,9 @@ def fakeShard (k n : Nat) (subs : Array Json) : Json :=
   let subs := subs.map fun s => if k == 0 then s else
     s.setObjVal! "failures" (Lean.toJson (0 : Nat)) |>.setObjVal! "leagues"
       (Json.mkObj (matchLeagues.toList.map fun l => (l, ({} : LeagueCounters).json)))
-  let hellos := subs.filterMap fun s => (helloOf s).map (strOf (Tournament.get s ["name"]), ·)
+  -- the jobs of the submissions that started in this shard
+  let hellos := (subs.filter (Tournament.get · ["error"] == .null)).filterMap fun s =>
+    (helloOf s).map (strOf (Tournament.get s ["name"]), ·)
   let js := shardJobs (jobs fakeSettings hellos) k n
   let outs := js.map fun j =>
     let deals := (List.range (j.hi - j.lo)).toArray.map fun d =>
@@ -947,6 +949,32 @@ def testShards : TestM Unit := do
     | .ok r => (arrOf (Tournament.get r ["tournament", "leagues", "play", "ratings"])).size == 3 &&
         Tournament.get ((arrOf (Tournament.get r ["submissions"]))[1]!) ["error"] == Json.str "build failed"
     | .error _ => false) (strip mixed)
+  -- the first submission fails to start in one shard only: the others keep their jobs
+  let failing (name : String) (xs : Array Json) : Array Json := xs.map fun s =>
+    if Tournament.get s ["name"] == Json.str name then s.setObjVal! "error" (Json.str "no handshake") else s
+  let flaky := merge #[fakeShard 0 2 subs, fakeShard 1 2 (failing "alpha" subs)]
+  let flaky3 := merge #[fakeShard 0 3 subs, fakeShard 1 3 subs, fakeShard 2 3 (failing "alpha" subs)]
+  let lost := merge #[fakeShard 0 1 (failing "alpha" subs)]
+  let tour (r : Except String Json) : String := match r with
+    | .ok j => (Tournament.get j ["tournament"]).compress
+    | .error e => s!"error {e}"
+  check "tournament: a submission that failed in one shard only" (match flaky with
+    | .ok r => Tournament.get r ["tournament", "leagues", "play", "participants"] ==
+          Lean.toJson #["house agent", "beta", "gamma"] &&
+        Tournament.get ((arrOf (Tournament.get r ["submissions"]))[0]!) ["error"] == Json.str "no handshake"
+    | .error _ => false) (strip flaky)
+  check "tournament: an unhealthy submission, one shard or many"
+    (tour lost == tour flaky && tour lost == tour flaky3) s!"{tour lost}\n{tour flaky}\n{tour flaky3}"
+  -- a submission that announces other game types in another shard is out of the tournament
+  let other := subs.map fun s =>
+    if Tournament.get s ["name"] == Json.str "gamma" then s.setObjVal! "games" (Lean.toJson #["suit"]) else s
+  let differ := merge #[fakeShard 0 2 subs, fakeShard 1 2 other]
+  check "tournament: different handshakes in different shards" (match differ with
+    | .ok r => Tournament.get r ["tournament", "leagues", "play", "participants"] ==
+          Lean.toJson #["house agent", "alpha", "beta"] &&
+        Tournament.get ((arrOf (Tournament.get r ["submissions"]))[2]!) ["error"] ==
+          Json.str "different handshakes in different shards"
+    | .error _ => false) (strip differ)
 end Shards
 
 def main : IO UInt32 := do

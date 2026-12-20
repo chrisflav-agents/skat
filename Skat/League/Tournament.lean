@@ -173,13 +173,17 @@ def jobs (s : Settings) (subs : Array (String × Hello)) : Array Job := Id.run d
           lo := hi
   return out
 
-/-- The jobs of shard `k` of `n`. -/
-def shardJobs (all : Array Job) (k n : Nat) : Array Job :=
-  ((all.zipIdx).filter fun (_, i) => i % (max 1 n) == k).map (·.1)
-
 /-- FNV-1a over the UTF-8 bytes. -/
 def fnv (s : String) : UInt64 :=
   s.toUTF8.data.foldl (fun h b => (h ^^^ b.toUInt64) * 0x100000001b3) 0xcbf29ce484222325
+
+/-- The shard of `n` that runs a job: from its key alone, so that the shards agree on it
+even if a submission failed to start in some of them. -/
+def Job.shard (j : Job) (n : Nat) : Nat := (fnv j.key).toNat % max 1 n
+
+/-- The jobs of shard `k` of `n`. -/
+def shardJobs (all : Array Job) (k n : Nat) : Array Job :=
+  all.filter (·.shard n == k)
 
 /-- The seed of deal `i` of a stratum of a league (below 2^28, so that `7 * seed + 2` is a safe JSON integer anywhere). -/
 def dealSeed (seed : Nat) (league stratum : String) (i : Nat) : Nat :=
@@ -480,11 +484,19 @@ def merge (shards : Array Json) : Except String Json := do
   for name in names do
     let es := entriesOf name
     if es.size != n then throw s!"{name} is missing in a shard"
+    let failed (e : Json) (err : Option String := none) : Json :=
+      let e := match err with | some m => e.setObjVal! "error" (Json.str m) | none => e
+      Json.mkObj ((fieldsOf e).filter fun (k, _) => k != "leagues" && k != "open")
     match es.find? (get · ["error"] != .null) with
-    | some e =>
-      subs := subs.push (Json.mkObj ((fieldsOf e).filter fun (k, _) => k != "leagues" && k != "open"))
+    | some e => subs := subs.push (failed e)
     | none =>
       let some hello := helloOf es[0]! | throw s!"{name}: unknown game patterns"
+      -- the jobs of a shard follow the handshake there: it must be the same in every shard
+      let same := es.all fun x => get x ["capabilities"] == get es[0]! ["capabilities"] &&
+        get x ["games"] == get es[0]! ["games"]
+      if !same then
+        subs := subs.push (failed es[0]! (some "different handshakes in different shards"))
+        continue
       ok := ok.push (name, hello)
       subs := subs.push es[0]!
   -- every job of the submissions that ran, exactly once
