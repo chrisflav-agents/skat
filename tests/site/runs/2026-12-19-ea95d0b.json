@@ -178,6 +178,23 @@
     "gzip_bytes": 15925,
     "files": 7
    },
+   "assets": {
+    "bytes": 12345678,
+    "files": [
+     {
+      "path": "weights/joint.bin",
+      "url": "https://github.com/chrisflav/skat/releases/download/weights-v1/joint.bin",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "bytes": 12345000
+     },
+     {
+      "path": "weights/<b>x.bin",
+      "url": "https://evil.example/<i>x.bin",
+      "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "bytes": 678
+     }
+    ]
+   },
    "capabilities": [
     "bidding",
     "play"

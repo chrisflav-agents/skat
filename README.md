@@ -62,7 +62,8 @@ submission. Every seat of every game is played by a fresh process of the submiss
 it never see each other's hands and no process meets a deal twice. The score is the difference of
 Seeger-Fabian points per seat-game, with its standard error. Every result is broken down by game type. For every submission the harness also reports the
 time per decision (median and 95th percentile), the peak resident memory, the number of invalid
-or missing answers, and the code size (non-blank lines and gzip-compressed bytes of the source).
+or missing answers, the code size (non-blank lines and gzip-compressed bytes of the source) and,
+apart from it, the model size (the bytes of the submission's assets, such as trained weights).
 
 **Tournaments** (`skat-league tournament`, `Skat/League/Tournament.lean`) go further: in every
 match league, every pair of participants (the house agent and the submissions that can enter
@@ -114,12 +115,27 @@ Submissions live in their authors' own repositories; this repository only keeps 
    # ... or a Dockerfile of your own (then `run` starts in its WORKDIR); no VOLUME and
    # no `syntax` directive (`# syntax=`, `// syntax=`, or a JSON object)
    # dockerfile = "Dockerfile"
+   # optional: files of GitHub releases (trained weights, ...), put at `path` before the build
+   assets = [
+     { path = "weights/net.bin", url = "https://github.com/jane/my-engine/releases/download/v1/net.bin", sha256 = "<64 hex digits>", size = 12345678 },
+   ]
    ```
 
    `capabilities` and `games` must agree with the handshake. For the sandbox, the harness
    builds an image: from your `dockerfile`, or `FROM` the base image of `image`, copying the
    repository to `/submission` and running `build` there (with network access, at most 30
    minutes). `run` then runs in that image (see [Fair play](#fair-play)).
+
+   **Assets** are for files that do not belong in the repository, such as trained network
+   weights: attach them to a GitHub release and declare each with its `path` in the
+   submission directory, its `url`
+   (`https://github.com/<owner>/<repo>/releases/download/<tag>/<file>`, no other host) and its
+   `sha256` (`sha256sum FILE`); `size` in bytes is optional. Paths are plain relative paths
+   (letters, digits, `.`, `_`, `-`, `+`; no `..`, no absolute path, nothing at that path in the
+   repository); at most 32 assets, 100 MiB each and 200 MiB together. The harness downloads them
+   before the build (see [Fair play](#fair-play)), so `build` and `run` find them in place;
+   `skat-league assets --path ../my-engine` fetches and checks them on their own. They count for
+   the model size, not the code size, and the results list every asset with its hash.
 3. Test it locally with a checkout of this repository:
 
    ```sh
@@ -164,6 +180,19 @@ any runtime with Docker's command line works, `--docker podman`):
   any `#` or `//` comment before the first instruction that mentions `syntax` (in any case), or
   a Dockerfile whose first line that is neither blank nor a comment starts with `{` (BuildKit's
   JSON form); white space includes all of Unicode's and the byte order mark. Containers are removed with their volumes (`docker rm -f -v`).
+- **Assets** are downloaded by the harness before the build, outside the submission's control:
+  `curl` over HTTPS only (`--proto =https`, no `.curlrc`), every redirect checked by the harness
+  and followed only to `github.com` and GitHub's release storage
+  (`release-assets.githubusercontent.com`, formerly `objects.githubusercontent.com`), with
+  connect and transfer timeouts and the size caps (`--asset-max-mb`, `--assets-max-mb`). The
+  size and SHA-256 are checked, the file is cached by its hash (`.league/assets/<sha256>`) and
+  copied read-only to its `path`; a path through a symbolic link, one tracked by Git or one
+  that exists in the checkout with other content is refused. Any failure fails the submission with the asset's path and the reason.
+  The harness's image checks the assets again after `build` (`sha256sum -c`); a submission
+  with its own `dockerfile` skips this check, which is fine: it gets the same pinned files and
+  controls its image anyway. The run
+  containers' filesystem is read-only. Directories of this repository may give a file of the
+  repository instead of a URL (`tests/assets/submission`).
 - **Limits**: 1 CPU, 2 GiB of memory without swap, 256 processes and threads per container
   (`--cpus`, `--memory-mb`, `--pids`). A program over the memory limit is killed by the kernel;
   the harness reports the out-of-memory kill (`oom_kills`), its answer counts as failed and the
@@ -217,7 +246,8 @@ site shows them on its league pages.
 
 - **`ci.yml`** (every push and pull request, `contents: read`): build, tests (including the site
   generator on `tests/site/runs` and `tests/site/tournaments`, the ratings and the merging of
-  tournament shards, the fetch of the published history, the pull request comment (`tests/pr-comment`) and the container path of the harness against the mock
+  tournament shards, the fetch of the published history, the download of assets
+  against a local HTTPS stand-in for GitHub (`tests/assets/test.sh`), the pull request comment (`tests/pr-comment`) and the container path of the harness against the mock
   `tests/mock-docker/docker`), conformance and a smoke run of the examples, a check that a tournament in three shards
   merges to the same results as in one piece, and a job with real
   Docker that runs the examples, `tests/sandbox-probe` and `tests/memory-hog` in the sandbox.
@@ -244,7 +274,8 @@ site shows them on its league pages.
   so that commit is never run on its own; the next run includes its changes anyway.
 - **`submission-pr.yml`** (pull requests that change `submissions.toml`): finds the added and
   bumped entries (`skat-league changed --base`), runs the conformance suite and short leagues for
-  them in the sandbox and uploads the results as `results.json` (if a step fails before that,
+  them in the sandbox (downloading their assets in the same job, which holds no token) and
+  uploads the results as `results.json` (if a step fails before that,
   a `results.json` with `error: true`, shown as a fixed message). It runs untrusted code, so it uses
   `pull_request` (never `pull_request_target`) with a read-only token and no secrets.
 - **`submission-pr-comment.yml`** (`workflow_run` after the above): posts the results as a

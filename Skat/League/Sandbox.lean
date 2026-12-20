@@ -135,17 +135,29 @@ def baseImageOf (m : Manifest) : Except String String := do
   | none => throw s!"no base image for language {m.language.quote}: give image or dockerfile"
 
 /--
-The Dockerfile of a base image: the context goes to `/submission`, `build` runs
-in the submission directory `/submission/REL`.
+A `RUN` line that checks the assets after the build: in place (not dropped by a
+`.dockerignore`) and unchanged. Paths and hashes are plain characters
+(`validAssetPath`), so they need no quoting.
 -/
-def dockerfileFor (base : String) (build : Option String) (rel : String) : Except String String := do
+def assetCheck (assets : Array Asset) : String :=
+  if assets.isEmpty then "" else
+  let lines := " ".intercalate (assets.toList.map fun a => s!"'{a.sha256}  {a.path}'")
+  let cmd := s!"printf '%s\\n' {lines} | sha256sum -c --strict -"
+  s!"RUN [\"sh\", \"-c\", {(Lean.Json.str cmd).compress}]\n"
+
+/--
+The Dockerfile of a base image: the context goes to `/submission`, `build` runs
+in the submission directory `/submission/REL`, then the assets are checked.
+-/
+def dockerfileFor (base : String) (build : Option String) (rel : String) (assets : Array Asset := #[]) :
+    Except String String := do
   let some (_, image, setup) := baseImages.find? (·.1 == base) | throw s!"unknown image {base}"
   let dir := if rel.isEmpty then "/submission" else s!"/submission/{rel}"
   let buildLine := match build with
     | some b => s!"RUN [\"sh\", \"-c\", {(Lean.Json.str b).compress}]\n"
     | none => ""
   return s!"FROM {image}\n{setup}COPY . /submission\nWORKDIR {dir}\n{buildLine}" ++
-    "RUN chmod -R a+rX /submission\n"
+    assetCheck assets ++ "RUN chmod -R a+rX /submission\n"
 
 /--
 The image of a submission: `skat-league/NAME-HASH`, with `NAME` lower case and
@@ -324,7 +336,7 @@ def buildContainer (cfg : SandboxConfig) (m : Manifest) (dir : System.FilePath) 
     let base ← IO.ofExcept (baseImageOf m)
     let some rel ← relativeTo context dir
       | throw (IO.userError s!"the submission directory is not inside its context {m.context}")
-    let file ← IO.ofExcept (dockerfileFor base m.build rel)
+    let file ← IO.ofExcept (dockerfileFor base m.build rel m.assets)
     let workdir := if rel.isEmpty then "/submission" else s!"/submission/{rel}"
     let baseImage := (baseImages.find? (·.1 == base)).map (·.2.1)
     let ct : Container := { config := cfg, image := tag, workdir := some workdir, base := baseImage }

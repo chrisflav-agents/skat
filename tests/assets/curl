@@ -1,0 +1,6 @@
+#!/bin/sh
+# curl for tests/assets/test.sh: every connection goes to the local server
+# (port $ASSET_TEST_PORT), which has a certificate of $ASSET_TEST_CERT.
+# `-q` must stay the first argument.
+[ "${1:-}" = -q ] && shift
+exec curl -q --noproxy "*" --connect-to "::127.0.0.1:$ASSET_TEST_PORT" --cacert "$ASSET_TEST_CERT" "$@"

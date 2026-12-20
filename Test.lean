@@ -3,6 +3,8 @@ import Skat.League.Manifest
 import Skat.League.Client
 import Skat.League.Site
 import Skat.League.Tournament
+import Skat.League.Assets
+import Skat.League.Sandbox
 
 open Skat Skat.Solver
 
@@ -456,6 +458,160 @@ def testRegistry : TestM Unit := do
 def sh (cmd : String) : IO Unit := do
   let _ ← IO.Process.output { cmd := "sh", args := #["-c", cmd] }
 
+/-- Does `s` contain `t`? -/
+def has (s t : String) : Bool := (s.splitOn t).length > 1
+
+open Skat.League in
+/-- `assets` of `skat-submission.toml`: parsing and strict validation. -/
+def testAssetManifest : TestM Unit := do
+  let base := "name = \"x\"\nauthor = \"a\"\nlanguage = \"Rust\"\nprotocol = 1\ncapabilities = [\"play\"]\n" ++
+    "games = [\"suit\"]\nrun = \"./x\"\n"
+  let sha := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let url := "https://github.com/jane/my-engine/releases/download/v1.0+1/joint.bin"
+  let one (path url sha : String) (extra : String := "") : String :=
+    s!"\{ path = {path.quote}, url = {url.quote}, sha256 = {sha.quote}{extra} }"
+  let parse (assets : String) (limits : AssetLimits := {}) :=
+    Manifest.parse (base ++ s!"assets = {assets}\n") limits
+  match parse s!"[\n  {one "weights/joint.bin" url sha ", size = 1234"},\n  {one "book.txt" "data/book.txt" sha} ,\n]" with
+  | .error e => check "assets: parse" false e
+  | .ok m =>
+    check "assets: parse" (m.assets.size == 2 && m.assets[0]!.path == "weights/joint.bin" &&
+      m.assets[0]!.url == url && m.assets[0]!.sha256 == sha && m.assets[0]!.size == some 1234 &&
+      m.assets[1]!.size.isNone && m.assets[1]!.isLocalSource && !m.assets[0]!.isLocalSource)
+  check "assets: none by default" ((Manifest.parse base).toOption.map (·.assets.size) == some 0)
+  check "assets: empty array" ((parse "[]").toOption.map (·.assets.size) == some 0)
+  check "assets: upper-case hash"
+    ((parse s!"[{one "a" url sha.toUpper}]").toOption.map (·.assets[0]!.sha256) == some sha)
+  let rejects (name assets : String) (limits : AssetLimits := {}) :=
+    check s!"assets: rejects {name}" ((parse assets limits).toOption.isNone)
+  for p in ["/etc/passwd", "../x", "a/../../x", "a//b", "./a", "a/./b", "a/", "", ".git/hooks/x",
+      "a/.GIT/x", "a b", "a\\b", "~/x", "a:b", "é"] do
+    rejects s!"the path {p.quote}" s!"[{one p url sha}]"
+  for u in ["http://github.com/jane/e/releases/download/v1/x",
+      "https://example.com/jane/e/releases/download/v1/x",
+      "https://github.com.evil.com/jane/e/releases/download/v1/x",
+      "https://github.com@evil.com/jane/e/releases/download/v1/x",
+      "https://github.com/jane/e/archive/v1.tar.gz", "https://github.com/jane/e/releases/download/v1/x?y=1",
+      "https://github.com/jane/e/releases/download/../x",
+      "https://github.com/jane/e/releases/download/v1/../../x",
+      "https://github.com/jane/e/releases/download/v1/", "https://objects.githubusercontent.com/x",
+      "https://github.com/jane/e/releases/download/v1/x#y", "/etc/passwd", "../x", "file:///etc/passwd", ""] do
+    rejects s!"the url {u.quote}" s!"[{one "a" u sha}]"
+  rejects "a missing hash" s!"[\{ path = \"a\", url = {url.quote} }]"
+  rejects "a missing url" s!"[\{ path = \"a\", sha256 = {sha.quote} }]"
+  rejects "a missing path" s!"[\{ url = {url.quote}, sha256 = {sha.quote} }]"
+  rejects "a short hash" s!"[{one "a" url (sha.drop 1).toString}]"
+  rejects "a hash that is not hex" s!"[{one "a" url ((sha.drop 1).toString ++ "g")}]"
+  rejects "an unknown key" s!"[{one "a" url sha ", mode = \"755\""}]"
+  rejects "a string size" s!"[{one "a" url sha ", size = \"1\""}]"
+  rejects "a negative size" s!"[{one "a" url sha ", size = -1"}]"
+  rejects "a duplicate key" s!"[{one "a" url sha ", path = \"b\""}]"
+  rejects "duplicate paths" s!"[{one "a" url sha}, {one "a" url sha}]"
+  rejects "nested paths" s!"[{one "w" url sha}, {one "w/x" url sha}]"
+  rejects "a list of strings" "[\"a\"]"
+  rejects "a string" "\"a\""
+  rejects "a file over the cap" s!"[{one "a" url sha ", size = 101"}]" { maxFileBytes := 100 }
+  rejects "assets over the total cap" s!"[{one "a" url sha ", size = 60"}, {one "b" url sha ", size = 60"}]"
+    { maxFileBytes := 100, maxTotalBytes := 100 }
+  rejects "too many assets" s!"[{one "a" url sha}, {one "b" url sha}]" { maxCount := 1 }
+  check "assets: caps are configurable"
+    ((parse s!"[{one "a" url sha ", size = 300000000"}]"
+      { maxFileBytes := 400000000, maxTotalBytes := 400000000 }).toOption.isSome)
+  check "assets: default caps" ((parse s!"[{one "a" url sha ", size = 104857601"}]").toOption.isNone &&
+    (parse s!"[{one "a" url sha ", size = 104857600"}]").toOption.isSome)
+  -- the hosts of downloads and redirects
+  for (u, ok) in [("https://github.com/o/r/releases/download/v1/x", true),
+      ("https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r&sig=x", true),
+      ("https://objects.githubusercontent.com/x", true), ("https://GitHub.com/x", true),
+      ("http://release-assets.githubusercontent.com/x", false), ("https://evil.com/x", false),
+      ("https://github.com.evil.com/x", false), ("https://github.com@evil.com/x", false),
+      ("https://github.com:8443/x", false), ("https://evil.com/github.com", false),
+      ("https://evil.com?github.com", false), ("ftp://github.com/x", false), ("", false)] do
+    check s!"assets: download from {u.quote} allowed: {ok}" (allowedUrl u == ok)
+  -- the harness's image checks the assets after the build
+  let a : Asset := { path := "weights/joint.bin", url, sha256 := sha }
+  match dockerfileFor "python" (some "make") "" #[a] with
+  | .ok f =>
+    let lines := (f.splitOn "\n").toArray
+    let idx (p : String) := lines.findIdx? (·.startsWith p)
+    check "assets: the image checks them after the build"
+      (has f s!"'{sha}  weights/joint.bin'" && has f "sha256sum -c" &&
+       ((idx "RUN [\"sh\", \"-c\", \"make\"]").getD 99) < ((idx "RUN [\"sh\", \"-c\", \"printf").getD 0)) f
+  | .error e => check "assets: the image checks them after the build" false e
+  check "assets: no check without assets" (!has ((dockerfileFor "python" none "").toOption.getD "") "sha256sum")
+
+open Skat.League in
+/-- Placing assets from local sources (no network): cache by hash, mismatches, existing paths, links. -/
+def testAssetPlacement : TestM Unit := do
+  let tmp ← IO.FS.createTempDir
+  let q := tmp.toString.quote
+  sh s!"cd {q} && mkdir -p repo/data sub cache && printf 'weights 1\\n' > repo/data/w.bin"
+  let sha ← sha256File (tmp / "repo/data/w.bin")
+  let cfg : AssetConfig := { cache := tmp / "cache" }
+  let mk (assets : Array Asset) : Manifest :=
+    { name := "x", author := "a", language := "Python", protocol := 1, capabilities := #["play"],
+      games := #["suit"], build := none, run := "true", code := #["."], assets }
+  let a : Asset := { path := "weights/w.bin", url := "data/w.bin", sha256 := sha, size := some 10 }
+  let root := tmp / "repo"
+  let err (m : Manifest) (d : System.FilePath) (local_ : Bool := true) (c : AssetConfig := cfg) :
+      IO String := do
+    match ← (placeAssets c root d local_ m).toBaseIO with
+    | .ok _ => return ""
+    | .error e => return toString e
+  match ← (placeAssets cfg root (tmp / "sub") true (mk #[a])).toBaseIO with
+  | .ok ps =>
+    check "assets: placed" (ps.size == 1 && ps[0]!.bytes == 10 &&
+      (← IO.FS.readFile (tmp / "sub/weights/w.bin")) == "weights 1\n")
+    check "assets: cached by hash" (← (tmp / "cache" / sha).pathExists)
+    let mode ← IO.Process.output { cmd := "stat", args := #["-c", "%a", (tmp / "sub/weights/w.bin").toString] }
+    check "assets: placed read-only" (mode.stdout.trimAscii.toString == "444") mode.stdout
+    let j := (assetsJson ps).compress
+    check "assets: results" (has j "\"bytes\":10" && has j sha && has j "\"path\":\"weights/w.bin\"" &&
+      has j "\"url\":\"data/w.bin\"") j
+  | .error e => check "assets: placed" false (toString e)
+  let e ← err (mk #[a]) (tmp / "sub")
+  check "assets: an earlier run's file is kept" e.isEmpty e
+  -- from the cache: the source is gone
+  sh s!"rm -f {q}/repo/data/w.bin"
+  let e ← err (mk #[a]) (tmp / "sub2")
+  check "assets: from the cache" (e.isEmpty && (← (tmp / "sub2/weights/w.bin").pathExists)) e
+  -- a corrupted cache entry is not used (and here the source is gone)
+  sh s!"chmod u+w {q}/cache/{sha}; printf 'x' > {q}/cache/{sha}"
+  let e ← err (mk #[a]) (tmp / "sub3")
+  check "assets: a corrupted cache entry is not used" (has e "no such file") e
+  sh s!"printf 'weights 2\\n' > {q}/repo/data/w.bin"
+  let e ← err (mk #[a]) (tmp / "sub3")
+  check "assets: a hash mismatch fails with a clear message"
+    (has e "asset weights/w.bin" && has e "SHA-256" && has e s!"expected {sha}") e
+  check "assets: nothing placed after a mismatch" !(← (tmp / "sub3/weights/w.bin").pathExists)
+  check "assets: nothing cached after a mismatch"
+    ((← (tmp / "cache").readDir).all fun f => f.fileName == sha)
+  let sha2 ← sha256File (tmp / "repo/data/w.bin")
+  let b : Asset := { a with sha256 := sha2, size := none }
+  let e ← err (mk #[{ b with size := some 11 }]) (tmp / "sub3")
+  check "assets: a size mismatch fails" (has e "expected size 11") e
+  let e ← err (mk #[b]) (tmp / "sub3")
+  check "assets: without size" e.isEmpty e
+  let e ← err (mk #[{ b with path := "w3.bin" }]) (tmp / "sub5") (c := { cfg with limits.maxFileBytes := 5 })
+  check "assets: over the file cap" (has e "limit") e
+  let e ← err (mk #[{ b with path := "w3.bin" }, { b with path := "w4.bin" }]) (tmp / "sub5")
+    (c := { cfg with limits.maxTotalBytes := 15 })
+  check "assets: over the total cap" (has e "in total") e
+  let e ← err (mk #[{ b with path := "w4.bin" }]) (tmp / "sub5") (local_ := false)
+  check "assets: no local source for remote submissions" (has e "not a GitHub release download") e
+  -- existing paths and links
+  sh s!"mkdir -p {q}/sub4/out && printf 'mine' > {q}/sub4/w.bin && ln -s {q}/sub4/out {q}/sub4/link && \
+    ln -s /nonexistent {q}/sub4/dangling"
+  for p in ["w.bin", "link/w.bin", "dangling", "link"] do
+    let e ← err (mk #[{ b with path := p }]) (tmp / "sub4")
+    check s!"assets: refuses the existing or linked path {p}" (has e s!"asset {p}") e
+  check "assets: nothing written through a link" (← (tmp / "sub4/out").readDir).isEmpty
+  -- assets are not code
+  sh s!"printf 'a\\nb\\n' > {q}/sub3/main.py"
+  let size ← codeSize (tmp / "sub3") #["."] false #["weights/w.bin"]
+  check "assets: not counted as code" (size.files == 1 && size.lines == 2) s!"{size.files} files"
+  sh s!"chmod -R u+w {q}; rm -rf {q}"
+
 /--
 The elan step of the Lean image, run with a fake `uname` and `curl` (which
 returns a tarball with a fake `elan-init`): it installs only a binary with the
@@ -591,9 +747,6 @@ while :; do sleep 1; done"
   check "client: blocked writes time out" ((r matches .error _) && ms < 3000) s!"{ms} ms"
   let _ ← c.close
   for cmd in [stray, long, hang, deaf] do sh s!"rm -rf {cmd.dir.toString.quote}"
-
-/-- Does `s` contain `t`? -/
-def has (s t : String) : Bool := (s.splitOn t).length > 1
 
 open Skat.League in
 def testSandbox : TestM Unit := do
@@ -768,6 +921,15 @@ def testSite : TestM Unit := do
   check "site: capabilities on the submission page" (has house "bidding, play" && has house "suit, grand, null")
   check "site: peak memory" (has index ">176<")
   check "site: code size" (has house "lines")
+  check "site: model size" (has index ">12.3 MB<" && has index "data-v=\"12345678")
+  check "site: assets on the submission page" (has house "12.3 MB (12345678 bytes) in 2 assets" &&
+    has house "weights/joint.bin" && has house "abababababababababababababababababababababababababababababababab" &&
+    has house "href=\"https://github.com/chrisflav/skat/releases/download/weights-v1/joint.bin\"")
+  check "site: asset paths and URLs are escaped" (has house "weights/&lt;b&gt;x.bin" &&
+    !has house "href=\"https://evil.example" && has house "<code>https://evil.example/&lt;i&gt;x.bin</code>")
+  check "site: no assets" (has (file "submissions/random-python.html") "<dd>no assets</dd>")
+  check "site: size text" (sizeText 999 == "999 B" && sizeText 1500 == "1.5 kB" &&
+    sizeText 12345678 == "12.3 MB" && sizeText 200000000 == "200 MB" && sizeText 1000000 == "1 MB")
   check "site: league pages without tournaments" (has (file "leagues/play.html") "No tournament yet")
   -- tournaments: ratings, by game type, head to head, history
   let tdir : System.FilePath := "tests/site/tournaments"
@@ -795,6 +957,11 @@ def testSite : TestM Unit := do
     && has tplay "&lt;script&gt;alert(2)&lt;/script&gt;")
   check "site: runs of both kinds" (has (tfile "runs.html") ">tournament<" && has (tfile "runs.html") ">run<")
   check "site: ratings on the submission page" (has (tfile "submissions/house.html") "Play league: rating")
+  check "site: model size with the ratings" (has tplay "Model size" && has tplay ">4.5 MB<"
+    && has tindex ">4.5 MB<")
+  check "site: assets of a tournament on the submission page"
+    (has (tfile "submissions/house.html") "model/tables.bin"
+      && has (tfile "submissions/house.html") "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd")
 
 section Ratings
 open Skat.League Skat.League.Rating Skat.League.Tournament
@@ -998,6 +1165,8 @@ def main : IO UInt32 := do
     testProtocol
     testRegistry
     testCodeSize
+    testAssetManifest
+    testAssetPlacement
     testClient
     testSandbox
     testSite

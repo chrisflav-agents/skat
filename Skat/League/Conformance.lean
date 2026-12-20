@@ -1,4 +1,5 @@
 import Skat.League.Run
+import Skat.League.Assets
 
 /-!
 # Conformance suite

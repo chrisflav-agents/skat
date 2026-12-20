@@ -403,7 +403,18 @@
         "play"
       ],
       "build_seconds": 0,
-      "author": "Christian Merten"
+      "author": "Christian Merten",
+      "assets": {
+        "bytes": 4500000,
+        "files": [
+          {
+            "path": "model/tables.bin",
+            "url": "https://github.com/chrisflav/skat/releases/download/tables-v2/tables.bin",
+            "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "bytes": 4500000
+          }
+        ]
+      }
     },
     {
       "source": {
@@ -477,7 +488,11 @@
         "play"
       ],
       "build_seconds": 0,
-      "author": "Christian Merten"
+      "author": "Christian Merten",
+      "assets": {
+        "bytes": 0,
+        "files": []
+      }
     },
     {
       "source": {
@@ -546,7 +561,11 @@
         "solve"
       ],
       "build_seconds": 0,
-      "author": "Christian Merten"
+      "author": "Christian Merten",
+      "assets": {
+        "bytes": 0,
+        "files": []
+      }
     }
   ],
   "protocol": 1,

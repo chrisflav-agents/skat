@@ -36,6 +36,8 @@ structure Options where
   shards : Option String := none
   previous : Option String := none
   planOpts : Tournament.PlanOptions := {}
+  /-- Downloads of assets; the cache is `CACHE/assets`. -/
+  assetCfg : AssetConfig := {}
 deriving Inhabited
 
 /-- Are the submissions run in containers? -/
@@ -52,6 +54,7 @@ commands:
   conformance   run the conformance suite against one submission (--path DIR or --only NAME)
   list          list the registry
   fetch         check out the registry entries at their pinned commits
+  assets        download, check and put into place the assets of the submissions
   changed       list the registry entries that are new or changed against --base FILE
   tournament    every pair of the house agent and the submissions in the match leagues,
                 with ratings (--shard K/N runs one shard and writes its raw results)
@@ -89,6 +92,9 @@ options:
   --memory-mb N      memory per container in MiB (default 2048)
   --pids N           processes per container (default 256)
   --build-timeout S  time limit per build in seconds (default 1800)
+  --curl CMD         program with curl's command line for the assets (default curl)
+  --asset-max-mb N   size cap per asset in MiB (default 100)
+  --assets-max-mb N  size cap of all assets of a submission in MiB (default 200)
   --base FILE        registry to compare with (changed)
   --commit SHA       commit of this repository recorded in the results
 
@@ -168,6 +174,9 @@ def parseOptions : List String → Options → Except String Options
       | "--memory-mb" => do pure { o with sandboxCfg.memoryMb := ← num }
       | "--pids" => do pure { o with sandboxCfg.pids := ← num }
       | "--build-timeout" => do pure { o with sandboxCfg.buildTimeoutS := ← num }
+      | "--curl" => pure { o with assetCfg.curl := value }
+      | "--asset-max-mb" => do pure { o with assetCfg.limits.maxFileBytes := (← num) * 1024 * 1024 }
+      | "--assets-max-mb" => do pure { o with assetCfg.limits.maxTotalBytes := (← num) * 1024 * 1024 }
       | "--base" => pure { o with base := some value }
       | "--commit" => pure { o with commit := some value }
       | "--deals-play" => do pure { o with leagueDeals := o.leagueDeals.push ("play", ← num) }
@@ -210,8 +219,8 @@ structure Target where
 The manifest of a target. For a registry entry its name must be the entry's,
 and the registry's name is the one used for the image, the results and the site.
 -/
-def Target.manifest (t : Target) : IO Manifest := do
-  let m ← loadManifest t.dir
+def Target.manifest (o : Options) (t : Target) : IO Manifest := do
+  let m ← loadManifest t.dir o.assetCfg.limits
   IO.ofExcept (checkRegistryName t.registryName m)
   return { m with name := t.registryName.getD m.name }
 
@@ -271,13 +280,16 @@ def markdown (res : Json) (cfg : Config) : String := Id.run do
   let mut out := s!"Seed {cfg.seed}; game patterns {", ".intercalate cfg.games.toList}; " ++
     s!"{cfg.positions} open positions per pattern; {cfg.deals} deals per match.\n"
   out := out ++ "\n### Submissions\n\n" ++ table
-    ["Submission", "Language", "Capabilities", "Games", "Lines", "gzip bytes", "Peak memory (MB)",
+    ["Submission", "Language", "Capabilities", "Games", "Lines", "gzip bytes", "Model bytes",
+     "Peak memory (MB)",
      "OOM kills", "Failures"]
     (subs.map fun s =>
       [fmt (get s ["name"]), fmt (get s ["language"]),
        ", ".intercalate ((match get s ["capabilities"] with | .arr xs => xs.toList.map fmt | _ => [])),
        ", ".intercalate ((match get s ["games"] with | .arr xs => xs.toList.map fmt | _ => [])),
        fmt (get s ["code", "lines"]), fmt (get s ["code", "gzip_bytes"]),
+       (if (match get s ["assets", "files"] with | .arr xs => xs.isEmpty | _ => true) then "–"
+        else fmt (get s ["assets", "bytes"])),
        (match get s ["peak_memory_kb"] with
         | .num n => toString ((n.toFloat / 1024.0).round.toUInt64)
         | _ => "–"),
@@ -327,11 +339,15 @@ def markdown (res : Json) (cfg : Config) : String := Id.run do
 
 /-! ## Commands -/
 
+/-- The asset settings with the cache under `--cache`. -/
+def Options.assets (o : Options) : AssetConfig :=
+  { o.assetCfg with cache := System.FilePath.mk o.cache / "assets" }
+
 /--
 Build a submission (in a container image with `--sandbox docker`, else with its
 `build` command) and return how to start it.
 -/
-def prepare (o : Options) (m : Manifest) (t : Target) : IO Command := do
+def buildSubmission (o : Options) (m : Manifest) (t : Target) : IO Command := do
   if o.sandboxed then
     if o.build then IO.eprintln s!"  build: image {imageTag m.name}"
     let ct ← buildContainer o.sandboxCfg m t.dir t.isLocal o.build
@@ -341,6 +357,15 @@ def prepare (o : Options) (m : Manifest) (t : Target) : IO Command := do
       IO.eprintln s!"  build: {b}"
       runTimed "sh" #["-c", b] t.dir o.sandboxCfg.buildTimeoutS
   return { run := m.run, dir := t.dir }
+
+/--
+Put the assets of a submission into place, then build it, and return how to
+start it, with the assets.
+-/
+def prepare (o : Options) (m : Manifest) (t : Target) : IO (Command × Array PlacedAsset) := do
+  if !m.assets.isEmpty then IO.eprintln s!"  assets: {m.assets.size} file(s)"
+  let assets ← placeAssets o.assets (← IO.currentDir) t.dir t.isLocal m
+  return (← buildSubmission o m t, assets)
 
 /-- The image a submission ran in: tag, id and pinned base image. -/
 def imageJson (cmd : Command) : List (String × Json) :=
@@ -359,12 +384,12 @@ structure Started where
   cmd : Command
 
 def startTarget (o : Options) (t : Target) : IO Started := do
-  let m ← t.manifest
+  let m ← t.manifest o
   IO.eprintln s!"== {m.name} ({t.dir})"
   let t0 ← IO.monoMsNow
-  let cmd ← prepare o m t
+  let (cmd, assets) ← prepare o m t
   let buildMs := (← IO.monoMsNow) - t0
-  let code ← codeSize t.dir m.code t.isLocal
+  let code ← codeSize t.dir m.code t.isLocal (m.assets.map (·.path))
   let transcript := o.transcripts.map fun d => System.FilePath.mk d / s!"{m.name}.jsonl"
   if let some d := o.transcripts then IO.FS.createDirAll d
   let stats ← Stats.new transcript
@@ -373,7 +398,8 @@ def startTarget (o : Options) (t : Target) : IO Started := do
     [("name", Json.str m.name), ("author", Json.str m.author), ("language", Json.str m.language),
      ("source", t.source), ("build_seconds", Lean.toJson (buildMs / 1000)),
      ("code", Json.mkObj [("files", Lean.toJson code.files), ("lines", Lean.toJson code.lines),
-       ("gzip_bytes", Lean.toJson code.gzipBytes)])] ++ imageJson cmd
+       ("gzip_bytes", Lean.toJson code.gzipBytes)]),
+     ("assets", assetsJson assets)] ++ imageJson cmd
   return { base, client := c, hello, stats, cmd }
 
 def runOne (o : Options) (t : Target) (graded : IO (Array Graded)) : IO Json := do
@@ -650,8 +676,8 @@ def conformanceCmd (o : Options) : IO UInt32 := do
   let some t := ts[0]? | throw (IO.userError "conformance needs --path DIR or --only NAME")
   if ts.size > 1 then throw (IO.userError "conformance runs one submission at a time")
   if let some e := t.error then throw (IO.userError e)
-  let m ← t.manifest
-  let cmd ← prepare o m t
+  let m ← t.manifest o
+  let (cmd, _) ← prepare o m t
   let ok ← conformance cmd o.cfg.limits (some m) o.transcript
   return if ok then 0 else 1
 
@@ -681,6 +707,18 @@ def main (args : List String) : IO UInt32 := do
     let old ← if ← System.FilePath.pathExists base then read base else pure #[]
     for e in changedEntries old (← read o.registry) do IO.println e.name
     return 0
+  | "assets" =>
+    let mut ok := true
+    for t in ← targets o do
+      try
+        if let some e := t.error then throw (IO.userError e)
+        let m ← t.manifest o
+        for p in ← placeAssets o.assets (← IO.currentDir) t.dir t.isLocal m do
+          IO.println s!"{t.name}\t{p.asset.path}\t{p.bytes}\t{p.asset.sha256}"
+      catch e =>
+        IO.eprintln s!"{t.name}: {e}"
+        ok := false
+    return if ok then 0 else 1
   | "list" | "fetch" =>
     let entries ← match parseRegistry (← IO.FS.readFile o.registry) with
       | .ok es => pure es
