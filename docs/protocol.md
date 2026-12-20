@@ -336,8 +336,9 @@ assets = [
 - `path`: where the file goes, relative to the submission directory: parts of
   letters, digits, `.`, `_`, `-` and `+` separated by `/`, no `.` or `..`
   part, no `.git` part, no absolute path; unique, and no asset inside another
-  one. Nothing may exist at `path` in the checkout (a file with the right hash,
-  from an earlier run, is kept) and no symbolic link may lie on the way.
+  one. `path` must not be in the repository (tracked by Git), nothing else may
+  exist there in the checkout (an untracked file with the right hash, from an
+  earlier run, is kept) and no symbolic link may lie on the way.
 - `url`: a GitHub release download,
   `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>` (tag and
   file name of letters, digits, `.`, `_`, `-`, `+`); no other host. Directories of this repository (`path` entries of the registry) may
@@ -352,7 +353,10 @@ following redirects only to `github.com` and GitHub's release storage
 with time and size limits; it checks the SHA-256 (and `size`) and keeps the
 file in a cache by its hash (`.league/assets/<sha256>`). A download that fails
 or a file with another hash fails the submission. The files are read-only;
-the harness's image checks after `build` that they are unchanged. Assets do
+the harness's image checks after `build` that they are unchanged. A
+submission with its own `dockerfile` skips that check: the files it receives
+are the pinned ones all the same, and since it controls its whole image
+anyway, a check inside it would prove nothing. Assets do
 not count for the code size: the leaderboard shows their total size as the
 **model size**, and the results record the hash of every asset.
 

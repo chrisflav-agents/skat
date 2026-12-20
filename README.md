@@ -174,9 +174,11 @@ any runtime with Docker's command line works, `--docker podman`):
   (`release-assets.githubusercontent.com`, formerly `objects.githubusercontent.com`), with
   connect and transfer timeouts and the size caps (`--asset-max-mb`, `--assets-max-mb`). The
   size and SHA-256 are checked, the file is cached by its hash (`.league/assets/<sha256>`) and
-  copied read-only to its `path`; a path through a symbolic link or one that exists in the
-  checkout is refused. Any failure fails the submission with the asset's path and the reason.
-  The harness's image checks the assets again after `build` (`sha256sum -c`), and the run
+  copied read-only to its `path`; a path through a symbolic link, one tracked by Git or one
+  that exists in the checkout with other content is refused. Any failure fails the submission with the asset's path and the reason.
+  The harness's image checks the assets again after `build` (`sha256sum -c`); a submission
+  with its own `dockerfile` skips this check, which is fine: it gets the same pinned files and
+  controls its image anyway. The run
   containers' filesystem is read-only. Directories of this repository may give a file of the
   repository instead of a URL (`tests/assets/submission`).
 - **Limits**: 1 CPU, 2 GiB of memory without swap, 256 processes and threads per container
