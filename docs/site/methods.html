@@ -25,6 +25,7 @@ perfect-information Monte Carlo with 8 worlds per card; it is deterministic for 
 times, the submission in each seat against two house agents and the house agent in each seat
 against two copies of the submission. Luck of the cards cancels out to a large degree.</p>
 <ul>
+<li><strong>Rating</strong> (tournaments): see <a href="#ratings">Ratings</a>.</li>
 <li><strong>Δ per game</strong>: Seeger-Fabian points per seat-game of the submission minus those of
 the house agent on the same deals and seats. Positive means stronger than the house agent.</li>
 <li><strong>± s.e.</strong>: the standard error of the mean of the per-deal differences
@@ -47,8 +48,74 @@ hash.</li>
 is used instead.</li>
 <li>Every result is also broken down by game type.</li>
 </ul>
-<p>The runs published here are small (a few deals per match) and meant to show that everything
-works; scheduled tournaments of statistically meaningful size and ratings are planned.</p>
+<p>In a tournament every time per decision is kept in buckets of 1/40 of a decade (about 6%), so
+that the shards of a tournament can be added up: medians and 95th percentiles are exact to that
+precision.</p>
+
+<h2 id="tournaments">Tournaments</h2>
+<p>A tournament runs every week, and after every change of the registry or the harness. In each
+match league the participants are the house agent and every submission that can enter the
+league, and <em>every pair</em> of them plays a duplicate match: each deal in all six seatings,
+one of the pair alone against two copies of the other and the other way round. All pairs play
+the same deals. Deal <i>i</i> of a game type depends on the seed of the tournament, the league,
+the game type and <i>i</i> only, so the tournament is reproducible, and the results do not depend
+on how the work is split: the deals are cut into jobs of at most 10 deals of one pair, and a
+hash of the job (league, game type, pair and first deal) picks the shard of <i>N</i> that runs it
+(one GitHub Actions job each). Every shard builds and starts every submission; one that fails
+or announces different capabilities or game types in any shard is out of the whole tournament,
+and the jobs of the others stay where they were. Merging the shards gives the same results for
+every <i>N</i>; the unit tests of the harness (<code>lake test</code>) check this, also with a
+submission that fails in one shard only. In the play league every game
+type is a match of its own (a <em>stratum</em>), on the game types both sides of the pair
+support; in the bidding and full leagues the deals are one stratum.</p>
+
+<h2 id="ratings">Ratings</h2>
+<p>For a pair (<i>a</i>, <i>b</i>) and a deal, <i>d</i> is the Seeger-Fabian points per seat-game
+of <i>a</i> minus those of <i>b</i>, over the six seatings. The <strong>rating</strong> <i>r</i>
+of each participant is fitted to the model <i>d</i> = <i>r<sub>a</sub></i> − <i>r<sub>b</sub></i>
++ noise by least squares over every deal of every pair, with the house agent fixed at 0. This
+is the paired-comparison model of Bradley–Terry and Thurstone–Mosteller with the score
+difference observed instead of only who won. A rating is therefore in points per seat-game
+better (positive) or worse than the house agent, and the difference of two ratings predicts their
+head-to-head result. With the house agent as the only opponent, the rating is exactly the mean Δ
+against it; with more submissions, every match adds information about everyone's rating.</p>
+<p>The rating of the play league pools its game types: a pair plays the game types both sides
+support, so a submission that supports only some of them is compared on another mix of game
+types than the others. Under the model, where a rating difference is the same in every game
+type, this is consistent; where a submission is much better at some game types than at others,
+its rating reflects the ones it plays, and the ratings by game type show the difference.</p>
+<ul>
+<li><strong>95% interval and s.e.</strong>: a bootstrap over deals. The deals of every stratum
+are drawn again with replacement, the same deals for every pair (pairs that share deals have
+correlated results, and resampling whole deals keeps that), and the ratings are fitted again,
+1000 times. The standard error is the standard deviation of these ratings, the interval runs
+from their 2.5th to their 97.5th percentile. The bootstrap is seeded, so the same results always
+give the same intervals. Two participants whose intervals overlap a lot are not reliably
+different; the interval of a difference is narrower than the two intervals together suggest
+when both played the same deals.</li>
+<li><strong>Ratings by game type</strong>: the same fit on the deals of one game type of the play
+league only.</li>
+<li><strong>Head to head</strong>: the mean difference of the pair in its own match, ± its
+standard error (standard deviation of the per-deal differences / √deals).</li>
+<li><strong>Against the house agent</strong>: the match of a submission against the house agent
+from the tournament, in the same form as before (Δ, points, declared games by game type).</li>
+</ul>
+
+<h2 id="deals">How many deals</h2>
+<p>The deals per pair and stratum of a league follow from the previous tournament: its pooled
+standard deviation <i>s</i> of the per-deal differences, and its typical gap <i>g</i>, the median
+distance between neighbouring ratings. The target standard error of a pair's mean difference is
+<i>t</i> = max(1, <i>g</i>/4) points per seat-game, so that neighbours are about four standard
+errors apart, and the number of deals is ⌈(<i>s</i>/<i>t</i>)²⌉, at least 30 and at most 2000.
+In the play league, <i>s</i> is pooled over all game types and the deals are the same for every
+game type: a game type with a smaller spread then gets more deals than it needs, which is
+conservative. The first tournament (and a fresh history) plays 100 deals. The number of shards then follows
+from the measured time per deal, for at most 4 hours per shard (less the time every shard
+spends building the submissions and playing the open league, the slowest of the last tournament
+per entry) and 32 shards; a tournament that
+would need more has fewer deals in all leagues, in proportion. All of these are options of
+<code>skat-league plan</code>; the deals of every tournament are in its JSON
+(<code>config.deals_by_league</code>), and its plan is kept with the run of the workflow.</p>
 
 <h2 id="fairness">Fair play and how it is enforced</h2>
 <p>Every submission is built into a container image and every process of it runs in a container

@@ -10,7 +10,11 @@ the date of the run may differ.
 import json
 import sys
 
-MEASURED = {"time", "time_bidding", "time_play", "peak_memory_kb", "build_seconds", "date"}
+MEASURED = {
+    "time", "time_bidding", "time_play", "peak_memory_kb", "build_seconds", "date",
+    # tournaments: wall-clock seconds of the jobs
+    "seconds", "deal_seconds",
+}
 
 
 def strip(value):

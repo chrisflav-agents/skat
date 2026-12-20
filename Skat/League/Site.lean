@@ -117,6 +117,9 @@ def page (root title body : String) : String :=
 <header><nav>
 <a class=\"brand\" href=\"{root}index.html\">Skat engine leaderboard</a>
 <a href=\"{root}index.html\">Results</a>
+<a href=\"{root}leagues/play.html\">Play</a>
+<a href=\"{root}leagues/bidding.html\">Bidding</a>
+<a href=\"{root}leagues/full.html\">Full</a>
 <a href=\"{root}runs.html\">Runs</a>
 <a href=\"{root}methods.html\">Methods</a>
 </nav></header>
@@ -130,10 +133,12 @@ def page (root title body : String) : String :=
 
 def css : String := "
 :root { --fg: #1d2329; --muted: #5f6b76; --bg: #fff; --line: #d9dee3; --head: #f3f5f7; --accent: #0b6bcb;
-  --good: #1a7f37; --bad: #c62828; }
+  --good: #1a7f37; --bad: #c62828;
+  --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300; --s7: #6250d6; --s8: #e34948; }
 @media (prefers-color-scheme: dark) {
   :root { --fg: #e6e9ec; --muted: #9aa5b1; --bg: #15191d; --line: #2e353c; --head: #1f252b; --accent: #5aa9ff;
-    --good: #4cc26a; --bad: #ff6b6b; } }
+    --good: #4cc26a; --bad: #ff6b6b;
+    --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #008300; --s7: #9085e9; --s8: #e66767; } }
 * { box-sizing: border-box; }
 body { margin: 0; font: 15px/1.5 system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif;
   color: var(--fg); background: var(--bg); }
@@ -156,6 +161,18 @@ td.text { text-align: left; white-space: normal; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: .2rem 1rem; }
 dt { color: var(--muted); } dd { margin: 0; }
 code { font-size: .9em; }
+svg text { fill: var(--muted); font-size: 11px; }
+svg .axis { stroke: var(--line); stroke-width: 1; }
+svg .zero { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
+svg .ci { stroke: var(--s1); stroke-width: 2; stroke-linecap: round; }
+svg .dot { fill: var(--s1); stroke: var(--bg); stroke-width: 2; }
+svg .ref .ci { stroke: var(--muted); } svg .ref .dot { fill: var(--muted); }
+svg .hit { fill: transparent; }
+td.forest { padding: 0 .6rem; }
+.chart { max-width: 100%; height: auto; }
+.legend { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin: .5rem 0; font-size: .9rem; }
+.legend span::before { content: \"\"; display: inline-block; width: .8em; height: .8em; border-radius: 2px;
+  margin-right: .35em; vertical-align: -.05em; background: var(--c); }
 "
 
 /-- Click a header to sort its table by that column (numbers by `data-v`). -/
@@ -278,6 +295,7 @@ def openCell (o : Json) : String :=
 
 def listText (j : Json) : String := ", ".intercalate ((arr j).toList.map fun x => esc (fmt x))
 
+
 /-! ## The overview -/
 
 def leagueTitles : List (String × String) :=
@@ -309,6 +327,195 @@ def gameKeys (subs : Array Json) (l : String) : Array String := Id.run do
     for (k, _) in fields (get s ["leagues", l, "by_game"]) do
       if !keys.contains k then keys := keys.push k
   return keys
+
+/-! ## Tournaments: ratings -/
+
+/-- Does the run hold a tournament with league `l`? -/
+def tournamentLeague (run : Json) (l : String) : Json := get run ["tournament", "leagues", l]
+
+def ratingsOf (lg : Json) : Array Json :=
+  sortBy (arr (get lg ["ratings"])) fun r => num? (get r ["rating"])
+
+def isHouse (name : String) : Bool := name == "house agent"
+
+/-- The name of a participant, linked to its page (the house agent is not a submission). -/
+def participantHtml (root name : String) : String :=
+  if isHouse name then s!"<em>{esc name}</em>"
+  else match subHref root name with
+    | some h => link h name
+    | none => esc name
+
+def rnd (x : Float) : Float := (x * 100.0).round / 100.0
+
+/-- `rating [lo, hi]` for a table cell, sorting by the rating. -/
+def ratingCell (r : Json) : String :=
+  match num? (get r ["rating"]) with
+  | none => cell "–"
+  | some x =>
+    let cls := if x > 0 then "pos" else if x < 0 then "neg" else ""
+    cell (s!"<span class=\"{cls}\">{esc (fmt (get r ["rating"]))}</span> " ++
+      s!"<span class=\"muted\">[{esc (fmt (get r ["ci_low"]))}, {esc (fmt (get r ["ci_high"]))}]</span>") (some x)
+
+/-- The range of the intervals, with 0 in it and a little room. -/
+def ciRange (rs : Array Json) : Float × Float :=
+  let lo := rs.foldl (fun m r => min m ((num? (get r ["ci_low"])).getD 0.0)) 0.0
+  let hi := rs.foldl (fun m r => max m ((num? (get r ["ci_high"])).getD 0.0)) 0.0
+  let pad := max 1.0 ((hi - lo) * 0.05)
+  (lo - pad, hi + pad)
+
+/-- A rating as a dot on its 95% interval, on the common scale `[lo, hi]` of a table. -/
+def forest (r : Json) (lo hi : Float) : String :=
+  let w := 180.0
+  let x (v : Float) : Float := rnd (6.0 + (v - lo) / (max 1e-9 (hi - lo)) * (w - 12.0))
+  let v (k : String) : Float := (num? (get r [k])).getD 0.0
+  let name := str (get r ["name"])
+  let cls := if isHouse name then " class=\"ref\"" else ""
+  s!"<td class=\"forest\"><svg width=\"{w}\" height=\"20\" role=\"img\" aria-label=\"{esc name}: " ++
+  s!"{esc (fmt (get r ["rating"]))}, 95% interval {esc (fmt (get r ["ci_low"]))} to {esc (fmt (get r ["ci_high"]))}\">" ++
+  s!"<line class=\"zero\" x1=\"{x 0.0}\" x2=\"{x 0.0}\" y1=\"1\" y2=\"19\"/><g{cls}>" ++
+  s!"<line class=\"ci\" x1=\"{x (v "ci_low")}\" x2=\"{x (v "ci_high")}\" y1=\"10\" y2=\"10\"/>" ++
+  s!"<circle class=\"dot\" cx=\"{x (v "rating")}\" cy=\"10\" r=\"4.5\"/></g></svg></td>"
+
+def ratingsTable (root : String) (run lg : Json) : String :=
+  let rs := ratingsOf lg
+  let (lo, hi) := ciRange rs
+  -- the house agent has no entry in the submissions: no model size
+  let model (n : Json) : String :=
+    modelCell (((submissionsOf run).find? (get · ["name"] == n)).getD .null)
+  table ["Rank", "Participant", "Rating", "95% interval", "", "± s.e.", "Deals", "Model size"]
+    (rs.zipIdx.map fun (r, k) =>
+      [cell (toString (k + 1)) (some (k + 1).toFloat), cell (participantHtml root (str (get r ["name"]))),
+       numCell (get r ["rating"]),
+       cell s!"[{esc (fmt (get r ["ci_low"]))}, {esc (fmt (get r ["ci_high"]))}]" (num? (get r ["ci_low"])),
+       forest r lo hi, numCell (get r ["stderr"]), numCell (get r ["deals"]), model (get r ["name"])])
+
+/-- Ratings per game type: one column per stratum. -/
+def byGameRatings (root : String) (lg : Json) : String :=
+  let games := fields (get lg ["by_game"])
+  if games.isEmpty then "" else
+  let names := (ratingsOf lg).map (fun x => str (get x ["name"]))
+  "<h3>Ratings by game type</h3>\n" ++
+  table (["Participant"] ++ games.map (·.1))
+    (names.map fun n =>
+      [cell (participantHtml root n)] ++ games.map fun (_, rs) =>
+        match (arr rs).find? (fun x => str (get x ["name"]) == n) with
+        | some r => ratingCell r
+        | none => cell "–")
+
+/-- Mean difference of row minus column, from the pairs of the league. -/
+def headToHead (root : String) (lg : Json) : String := Id.run do
+  let names := (ratingsOf lg).map (fun x => str (get x ["name"]))
+  let pairs := arr (get lg ["pairs"])
+  let find (a b : String) : Option (Float × String × String) :=
+    match pairs.find? (fun p => str (get p ["a"]) == a && str (get p ["b"]) == b) with
+    | some p => (num? (get p ["mean"])).map (·, fmt (get p ["mean"]), fmt (get p ["stderr"]))
+    | none => (pairs.find? (fun p => str (get p ["a"]) == b && str (get p ["b"]) == a)).bind fun p =>
+      (num? (get p ["mean"])).map fun m => (-m, toString (rnd (-m)), fmt (get p ["stderr"]))
+  let rows := names.map fun a =>
+    [cell (participantHtml root a)] ++ names.toList.map fun b =>
+      if a == b then cell "<span class=\"muted\">·</span>" else
+      match find a b with
+      | some (m, ms, se) =>
+        let cls := if m > 0 then "pos" else if m < 0 then "neg" else ""
+        cell s!"<span class=\"{cls}\">{esc ms}</span> <span class=\"muted\">± {esc se}</span>" (some m)
+      | none => cell "–"
+  return "<h3>Head to head</h3>\n<p class=\"muted\">Points per seat-game of the row minus the " ++
+    "column in their duplicate match, ± standard error.</p>\n" ++
+    table (["Row − column"] ++ names.toList) rows
+
+/-- The CSS colour of categorical slot `k` (0 to 7). -/
+def slotColor (k : Nat) : String := s!"var(--s{k % 8 + 1})"
+
+/--
+The ratings of league `l` over the runs with a tournament: a line per submission with its 95%
+band, the house agent as the dashed zero line. At most 8 submissions, the best rated in the
+latest run; colours follow the submission (order of first appearance).
+-/
+def historyChart (runs : Array Run) (l : String) : String := Id.run do
+  let ts := runs.filter fun r => tournamentLeague r.json l != .null
+  if ts.size < 2 then
+    return "<p class=\"muted\">The history chart needs two tournaments or more.</p>\n"
+  -- every submission in order of first appearance: its colour slot
+  let mut order : Array String := #[]
+  for r in ts do
+    for x in arr (get (tournamentLeague r.json l) ["ratings"]) do
+      let n := str (get x ["name"])
+      if !isHouse n && !order.contains n then order := order.push n
+  let latest := (ratingsOf (tournamentLeague ts.back!.json l)).map (fun x => str (get x ["name"]))
+  let shown := (latest.filter fun n => !isHouse n && order.contains n).extract 0 8
+  let points (n : String) : Array (Nat × Float × Float × Float) := ts.zipIdx.filterMap fun (r, i) =>
+    (arr (get (tournamentLeague r.json l) ["ratings"])).find? (fun x => str (get x ["name"]) == n) |>.bind fun x =>
+      match num? (get x ["rating"]), num? (get x ["ci_low"]), num? (get x ["ci_high"]) with
+      | some v, some a, some b => some (i, v, a, b)
+      | _, _, _ => none
+  let all := shown.flatMap points
+  let lo := all.foldl (fun m (_, _, a, _) => min m a) 0.0
+  let hi := all.foldl (fun m (_, _, _, b) => max m b) 0.0
+  let pad := max 1.0 ((hi - lo) * 0.08)
+  let (lo, hi) := (lo - pad, hi + pad)
+  let (w, h, ml, mr, mt, mb) := (760.0, 300.0, 48.0, 120.0, 12.0, 28.0)
+  let x (i : Nat) : Float := rnd (ml + i.toFloat / (max 1 (ts.size - 1)).toFloat * (w - ml - mr))
+  let y (v : Float) : Float := rnd (mt + (hi - v) / (hi - lo) * (h - mt - mb))
+  let mut svg := s!"<svg class=\"chart\" viewBox=\"0 0 {w} {h}\" width=\"{w}\" height=\"{h}\" role=\"img\" " ++
+    s!"aria-label=\"Ratings of the {esc l} league over {ts.size} tournaments\">"
+  -- axes: y ticks at 5 even steps, x labels at the first and last tournament
+  for k in [0:5] do
+    let v := lo + (hi - lo) * k.toFloat / 4.0
+    svg := svg ++ s!"<line class=\"axis\" x1=\"{ml}\" x2=\"{w - mr}\" y1=\"{y v}\" y2=\"{y v}\" opacity=\".5\"/>" ++
+      s!"<text x=\"{ml - 6.0}\" y=\"{y v + 4.0}\" text-anchor=\"end\">{rnd v}</text>"
+  svg := svg ++ s!"<line class=\"zero\" x1=\"{ml}\" x2=\"{w - mr}\" y1=\"{y 0.0}\" y2=\"{y 0.0}\"/>" ++
+    s!"<text x=\"{w - mr + 6.0}\" y=\"{y 0.0 + 4.0}\">house agent</text>"
+  for (i, anchor) in [(0, "start"), (ts.size - 1, "end")] do
+    svg := svg ++ s!"<text x=\"{x i}\" y=\"{h - 8.0}\" text-anchor=\"{anchor}\">" ++
+      s!"{esc ((str (get ts[i]!.json ["date"])).take 10).toString}</text>"
+  -- the bands first, so that no band covers a line
+  for n in shown do
+    let ps := points n
+    let band := (ps.map fun (i, _, a, _) => s!"{x i},{y a}") ++ (ps.reverse.map fun (i, _, _, b) => s!"{x i},{y b}")
+    svg := svg ++ s!"<polygon points=\"{" ".intercalate band.toList}\" " ++
+      s!"fill=\"{slotColor ((order.findIdx? (· == n)).getD 0)}\" opacity=\".1\"/>"
+  for n in shown do
+    let c := slotColor ((order.findIdx? (· == n)).getD 0)
+    let ps := points n
+    if ps.isEmpty then continue
+    svg := svg ++ s!"<polyline points=\"{" ".intercalate (ps.map fun (i, v, _, _) => s!"{x i},{y v}").toList}\" " ++
+      s!"fill=\"none\" stroke=\"{c}\" stroke-width=\"2\"/>"
+    for (i, v, a, b) in ps do
+      let tip := s!"{n}, {(str (get ts[i]!.json ["date"])).take 10}: {rnd v} [{rnd a}, {rnd b}]"
+      svg := svg ++ s!"<g><title>{esc tip}</title><circle cx=\"{x i}\" cy=\"{y v}\" r=\"4\" fill=\"{c}\" " ++
+        s!"stroke=\"var(--bg)\" stroke-width=\"2\"/><circle class=\"hit\" cx=\"{x i}\" cy=\"{y v}\" r=\"10\"/></g>"
+    -- direct labels for a few lines
+    if shown.size ≤ 4 then
+      let (i, v, _, _) := ps.back!
+      svg := svg ++ s!"<text x=\"{x i + 8.0}\" y=\"{y v + 4.0}\">{esc n}</text>"
+  svg := svg ++ "</svg>"
+  let legend := String.join (shown.toList.map fun n =>
+    s!"<span style=\"--c: {slotColor ((order.findIdx? (· == n)).getD 0)}\">{esc n}</span>")
+  let more := if order.size > shown.size then
+      s!"<p class=\"muted\">The 8 best rated of the latest tournament; all {order.size} are in the table below.</p>\n"
+    else ""
+  return s!"<div class=\"legend\">{legend}</div>\n<div class=\"scroll\">{svg}</div>\n{more}"
+
+/-- Every tournament's ratings of league `l` (the chart's data as a table). -/
+def historyTable (root : String) (runs : Array Run) (l : String) : String := Id.run do
+  let ts := (runs.filter fun r => tournamentLeague r.json l != .null).reverse
+  let mut names : Array String := #[]
+  for r in ts do
+    for x in arr (get (tournamentLeague r.json l) ["ratings"]) do
+      let n := str (get x ["name"])
+      if !isHouse n && !names.contains n then names := names.push n
+  return table (["Tournament"] ++ names.toList) (ts.map fun r =>
+    [cell (link s!"{root}data/runs/{r.file}" (str (get r.json ["date"])))] ++ names.toList.map fun n =>
+      match (arr (get (tournamentLeague r.json l) ["ratings"])).find? (fun x => str (get x ["name"]) == n) with
+      | some x => ratingCell x
+      | none => cell "–")
+
+def tournamentBlurb (root : String) (lg : Json) : String :=
+  s!"<p class=\"muted\">Rating: Seeger-Fabian points per seat-game better than the house agent, " ++
+  s!"fitted on the duplicate matches of every pair ({esc (fmt (get lg ["deals_per_stratum"]))} deals per " ++
+  "pair and game type), with 95% bootstrap intervals. Two participants whose intervals overlap " ++
+  s!"much are not reliably different; see <a href=\"{root}methods.html#ratings\">Methods</a>.</p>\n"
+
 
 def openSection (root : String) (run : Json) : String := Id.run do
   let subs := sortBy (inLeague run "open") fun s => openRate (get s ["leagues", "open", "summary"])
@@ -353,7 +560,8 @@ def matchSection (root l title : String) (run : Json) : String := Id.run do
         (subs.map fun s => [nameCell root s] ++ keys.toList.flatMap fun k =>
           let g := get s ["leagues", l, "by_game", k]
           [decided g "declared" "won", numCell (get g ["mean_score"])])
-  return s!"<section id=\"{l}\"><h2>{esc title}</h2><p class=\"muted\">{esc (leagueBlurb l)}</p>\n" ++
+  let id := if tournamentLeague run l != .null then s!"{l}-house" else l
+  return s!"<section id=\"{id}\"><h2>{esc title}</h2><p class=\"muted\">{esc (leagueBlurb l)}</p>\n" ++
     table header rows ++ "<h3>By game type</h3>\n" ++ byGame ++ "</section>\n"
 
 def submissionsTable (root repoUrl : String) (run : Json) : String :=
@@ -380,7 +588,12 @@ def runSummary (run : Json) (file : String) (root : String) : String :=
   s!"<p class=\"muted\">Run of {esc (str (get run ["date"]))} " ++
   s!"(<a href=\"{root}data/runs/{esc file}\">JSON</a>): seed {esc (fmt (get cfg ["seed"]))}, " ++
   s!"{esc (fmt (get cfg ["positions"]))} open positions per game type, " ++
-  s!"{esc (fmt (get cfg ["deals"]))} deals per match, {esc (fmt (get cfg ["timeout_ms"]))} ms per answer, " ++
+  (if get run ["tournament"] != .null then
+    s!"a tournament of every pair ({String.join ((fields (get cfg ["deals_by_league"])).map fun (l, n) =>
+      s!"{esc (fmt n)} deals{if l == "play" then " per game type" else ""} in the {esc l} league, ")}" ++
+      s!"{esc (fmt (get cfg ["shards"]))} shards), "
+  else s!"{esc (fmt (get cfg ["deals"]))} deals per match, ") ++
+  s!"{esc (fmt (get cfg ["timeout_ms"]))} ms per answer, " ++
   s!"{sandbox}.</p>\n"
 
 def indexPage (repoUrl : String) (runs : Array Run) : String :=
@@ -393,15 +606,22 @@ def indexPage (repoUrl : String) (runs : Array Run) : String :=
     page "" "Results" (runSummary run r.file "" ++
       s!"<p>{toc}<a href=\"#submissions\">Submissions</a></p>\n" ++
       openSection "" run ++
-      String.join ((leagueTitles.drop 1).map fun (l, t) => matchSection "" l t run) ++
+      String.join ((leagueTitles.drop 1).map fun (l, t) =>
+        let lg := tournamentLeague run l
+        if lg == .null then matchSection "" l t run else
+        s!"<section id=\"{l}\"><h2>{esc t}</h2>\n" ++ tournamentBlurb "" lg ++ ratingsTable "" run lg ++
+        s!"<p><a href=\"leagues/{l}.html\">Ratings by game type, head to head and history</a></p>\n" ++
+        "</section>\n" ++ matchSection "" l s!"{t}: against the house agent" run) ++
       "<section id=\"submissions\"><h2>Submissions</h2>\n" ++ submissionsTable "" repoUrl run ++ "</section>\n")
 
 /-! ## Submission pages -/
 
 /-- The main number of a league for a submission: correctness or Δ. -/
-def leagueCell (s : Json) (l : String) : String :=
+def leagueCell (run s : Json) (l : String) : String :=
   let m := get s ["leagues", l]
+  let rated := (arr (get (tournamentLeague run l) ["ratings"])).find? fun x => get x ["name"] == get s ["name"]
   if m == .null then cell "–"
+  else if let some r := rated then ratingCell r
   else if l == "open" then openCell (get m ["summary"]) else diffCell (get m ["diff"])
 
 /-- The source of an asset: a link for a GitHub release download, else the text. -/
@@ -458,24 +678,52 @@ def submissionPage (repoUrl : String) (runs : Array Run) (name : String) : Strin
        match sourceLink repoUrl r.json s with
        | some (href, text) => cell s!"<code>{link href text}</code>"
        | none => cell "–"] ++
-      leagues.map (fun (l, _) => leagueCell s l) ++
+      leagues.map (fun (l, _) => leagueCell r.json s l) ++
       [(match memMb s with | some m => cell (toString m.toUInt64) (some m) | none => cell "–"),
        if (str (get s ["error"])).isEmpty then numCell (get s ["failures"]) else cell "did not run"])
+  let rated := String.join ((leagueTitles.drop 1).map fun (l, t) =>
+    match (arr (get (tournamentLeague last.json l) ["ratings"])).find? (fun x => str (get x ["name"]) == name) with
+    | none => ""
+    | some r =>
+      let byGame := (fields (get (tournamentLeague last.json l) ["by_game"])).filterMap fun (g, rs) =>
+        ((arr rs).find? (fun x => str (get x ["name"]) == name)).map (g, ·)
+      s!"<h3>{esc t}: rating</h3>\n" ++ table ["Game type", "Rating [95% interval]", "± s.e.", "Deals"]
+        (#[[cell "all", ratingCell r, numCell (get r ["stderr"]), numCell (get r ["deals"])]] ++
+          byGame.toArray.map fun (g, x) => [cell (esc g), ratingCell x, numCell (get x ["stderr"]), numCell (get x ["deals"])]) ++
+      s!"<p><a href=\"../leagues/{l}.html\">All ratings of the {esc t.toLower}</a></p>\n")
   return page "../" name (info ++ errHtml ++ s!"<h2>Latest results</h2>\n{runSummary last.json last.file "../"}" ++
-    latest ++ "<h2>History</h2>\n" ++ history)
+    rated ++ latest ++ "<h2>History</h2>\n" ++ history)
 
 /-! ## Runs and methods -/
 
 def runsPage (runs : Array Run) : String :=
-  page "" "Runs" (table ["Run", "Commit", "Submissions", "Seed", "Positions", "Deals", "Sandbox"]
+  page "" "Runs" (table ["Run", "Kind", "Commit", "Submissions", "Seed", "Positions", "Deals", "Sandbox"]
     (runs.reverse.map fun r =>
       let cfg := get r.json ["config"]
       let commit := str (get r.json ["commit"])
       [cell (link s!"data/runs/{r.file}" (str (get r.json ["date"]))),
+       cell (if get r.json ["tournament"] != .null then "tournament" else "run"),
        cell (if isCommit commit then s!"<code>{esc (commit.take 12).toString}</code>" else "–"),
        cell (toString (submissionsOf r.json).size), numCell (get cfg ["seed"]),
        numCell (get cfg ["positions"]), numCell (get cfg ["deals"]),
        cell (esc (str (get cfg ["sandbox", "runtime"])))]))
+
+/-- A league page: the latest tournament's ratings, by game type, head to head, history. -/
+def leaguePage (runs : Array Run) (l : String) : String :=
+  let title := ((leagueTitles.lookup l).getD l)
+  match (runs.filter fun r => tournamentLeague r.json l != .null).back? with
+  | none =>
+    let body := match runs.back? with
+      | some r => s!"<p>No tournament yet.</p>\n" ++ matchSection "../" l title r.json
+      | none => "<p>No results yet.</p>\n"
+    page "../" title body
+  | some r =>
+    let lg := tournamentLeague r.json l
+    page "../" title (runSummary r.json r.file "../" ++ s!"<p class=\"muted\">{esc (leagueBlurb l)}</p>\n" ++
+      "<h2 id=\"ratings\">Ratings</h2>\n" ++ tournamentBlurb "../" lg ++ ratingsTable "../" r.json lg ++
+      byGameRatings "../" lg ++ headToHead "../" lg ++
+      "<h2 id=\"history\">History</h2>\n" ++ historyChart runs l ++ historyTable "../" runs l ++
+      matchSection "../" l "Against the house agent" r.json)
 
 /-- The methods page: `body` is an HTML fragment (`docs/site/methods.html`). -/
 def methodsPage (body : String) : String := page "" "Methods" body
@@ -502,6 +750,7 @@ def generate (repoUrl : String) (runs : Array Run) (methods : String) : Array (S
   #[("index.html", indexPage repoUrl runs), ("runs.html", runsPage runs),
     ("methods.html", methodsPage methods), ("style.css", css), ("sort.js", sortJs),
     ("data/runs.json", (Json.arr (runs.map (Json.str ·.file))).compress ++ "\n")] ++
+  #["play", "bidding", "full"].map (fun l => (s!"leagues/{l}.html", leaguePage runs l)) ++
   names.map fun n => (s!"submissions/{n}.html", submissionPage repoUrl runs n)
 
 end Skat.League.Site

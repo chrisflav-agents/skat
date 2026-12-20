@@ -1,4 +1,5 @@
 import Skat.League.Conformance
+import Skat.League.Tournament
 
 open Lean (Json)
 open Skat Skat.League Skat.Protocol
@@ -23,6 +24,18 @@ structure Options where
   base : Option String := none
   /-- Commit of this repository the run belongs to (default: `git rev-parse HEAD`). -/
   commit : Option String := none
+  /-- Deals per stratum by league (`tournament`, from `--plan` or `--deals-LEAGUE`). -/
+  leagueDeals : Array (String × Nat) := #[]
+  /-- Was `--deals` given? -/
+  dealsSet : Bool := false
+  chunk : Nat := 10
+  boot : Nat := 1000
+  /-- This shard and the number of shards (`tournament --shard K/N`). -/
+  shard : Option (Nat × Nat) := none
+  plan : Option String := none
+  shards : Option String := none
+  previous : Option String := none
+  planOpts : Tournament.PlanOptions := {}
   /-- Downloads of assets; the cache is `CACHE/assets`. -/
   assetCfg : AssetConfig := {}
 deriving Inhabited
@@ -43,6 +56,10 @@ commands:
   fetch         check out the registry entries at their pinned commits
   assets        download, check and put into place the assets of the submissions
   changed       list the registry entries that are new or changed against --base FILE
+  tournament    every pair of the house agent and the submissions in the match leagues,
+                with ratings (--shard K/N runs one shard and writes its raw results)
+  merge         merge the shards of a tournament (--shards DIR) into results with ratings
+  plan          deals per league and shards of a tournament, from the last one (--previous)
 
 Registry entries are built and run in containers (--sandbox docker, the default
 without --path): no network, fixed CPU, memory and process limits, a read-only
@@ -79,10 +96,45 @@ options:
   --asset-max-mb N   size cap per asset in MiB (default 100)
   --assets-max-mb N  size cap of all assets of a submission in MiB (default 200)
   --base FILE        registry to compare with (changed)
-  --commit SHA       commit of this repository recorded in the results"
+  --commit SHA       commit of this repository recorded in the results
+
+tournament, merge and plan:
+  --deals N          deals per game pattern (play) or in total (bidding, full) of every pair
+                     (tournament default 100)
+  --deals-play N, --deals-bidding N, --deals-full N   the same for one league
+  --plan FILE        deals per league and job size from `plan --json`
+  --chunk N          most deals per job (default 10)
+  --boot N           bootstrap replicates of the ratings (default 1000)
+  --shard K/N        run shard K (from 0) of N and write its raw results to --json
+  --shards DIR       the raw results of all shards (merge)
+  --previous FILE    results of the last tournament (plan)
+  --target-se X      aim for this standard error of a pair's mean difference (plan)
+  --se-ratio X       ... or this fraction of the median gap between ratings (default 0.25)
+  --min-se X         but never below X points per game (default 1)
+  --min-deals N, --max-deals N   bounds of the deals per league (default 30, 2000)
+  --deal-seconds X   seconds per deal of a pair without a previous tournament (default 30)
+  --shard-hours X    time budget of a shard (default 4), less the builds and the open league
+  --build-seconds X  seconds to build a submission without a previous tournament (default 300)
+  --open-seconds X   seconds of the open league of a submission without a previous tournament (default 120)
+  --max-shards N     most shards (default 32)"
 
 def splitList (s : String) : Array String :=
   ((s.splitOn ",").map (·.trimAscii.toString) |>.filter (· ≠ "")).toArray
+
+/-- A non-negative number such as `0.25` or `4`. -/
+def floatOf? (s : String) : Option Float :=
+  match Lean.Json.parse s with
+  | .ok (.num n) => if n.mantissa ≥ 0 then some n.toFloat else none
+  | _ => none
+
+/-- `K/N` with `K < N`. -/
+def shardOf? (s : String) : Option (Nat × Nat) :=
+  match s.splitOn "/" with
+  | [k, n] => do
+    let k ← k.toNat?
+    let n ← n.toNat?
+    if k < n then some (k, n) else none
+  | _ => none
 
 def parseOptions : List String → Options → Except String Options
   | [], o => .ok o
@@ -92,6 +144,9 @@ def parseOptions : List String → Options → Except String Options
     let num : Except String Nat := match value.toNat? with
       | some n => .ok n
       | none => .error s!"{flag} expects a number"
+    let flt : Except String Float := match floatOf? value with
+      | some x => .ok x
+      | none => .error s!"{flag} expects a number"
     let o ← match flag with
       | "--registry" => pure { o with registry := value }
       | "--only" => pure { o with only := splitList value }
@@ -99,7 +154,9 @@ def parseOptions : List String → Options → Except String Options
       | "--leagues" => pure { o with cfg.leagues := splitList value }
       | "--games" => pure { o with cfg.games := splitList value }
       | "--positions" => do pure { o with cfg.positions := ← num }
-      | "--deals" => do pure { o with cfg.deals := ← num }
+      | "--deals" => do
+        let n ← num
+        pure { o with cfg.deals := n, dealsSet := true, planOpts.defaultDeals := n }
       | "--seed" => do pure { o with cfg.seed := ← num }
       | "--parallel" => do pure { o with cfg.parallel := max 1 (← num) }
       | "--timeout" => do pure { o with cfg.limits.requestMs := ← num }
@@ -122,6 +179,27 @@ def parseOptions : List String → Options → Except String Options
       | "--assets-max-mb" => do pure { o with assetCfg.limits.maxTotalBytes := (← num) * 1024 * 1024 }
       | "--base" => pure { o with base := some value }
       | "--commit" => pure { o with commit := some value }
+      | "--deals-play" => do pure { o with leagueDeals := o.leagueDeals.push ("play", ← num) }
+      | "--deals-bidding" => do pure { o with leagueDeals := o.leagueDeals.push ("bidding", ← num) }
+      | "--deals-full" => do pure { o with leagueDeals := o.leagueDeals.push ("full", ← num) }
+      | "--chunk" => do pure { o with chunk := max 1 (← num), planOpts.chunk := max 1 (← num) }
+      | "--boot" => do pure { o with boot := ← num }
+      | "--shard" => match shardOf? value with
+        | some p => pure { o with shard := some p }
+        | none => .error "--shard expects K/N with K < N"
+      | "--plan" => pure { o with plan := some value }
+      | "--shards" => pure { o with shards := some value }
+      | "--previous" => pure { o with previous := some value }
+      | "--target-se" => do pure { o with planOpts.targetSe := some (← flt) }
+      | "--se-ratio" => do pure { o with planOpts.seRatio := ← flt }
+      | "--min-se" => do pure { o with planOpts.minSe := ← flt }
+      | "--min-deals" => do pure { o with planOpts.minDeals := ← num }
+      | "--max-deals" => do pure { o with planOpts.maxDeals := ← num }
+      | "--deal-seconds" => do pure { o with planOpts.dealSeconds := ← flt }
+      | "--shard-hours" => do pure { o with planOpts.shardHours := ← flt }
+      | "--build-seconds" => do pure { o with planOpts.buildSeconds := ← flt }
+      | "--open-seconds" => do pure { o with planOpts.openSeconds := ← flt }
+      | "--max-shards" => do pure { o with planOpts.maxShards := max 1 (← num) }
       | _ => .error s!"unknown option {flag}"
     parseOptions rest o
   | [flag], _ => .error s!"unknown or incomplete option {flag}"
@@ -297,7 +375,15 @@ def imageJson (cmd : Command) : List (String × Json) :=
       ("base", match ct.base with | some b => Json.str b | none => .null)])]
   | none => []
 
-def runOne (o : Options) (t : Target) (graded : IO (Array Graded)) : IO Json := do
+/-- A target, built and started: its fields in the results and the client of its handshake. -/
+structure Started where
+  base : List (String × Json)
+  client : Client
+  hello : Except String Hello
+  stats : Stats
+  cmd : Command
+
+def startTarget (o : Options) (t : Target) : IO Started := do
   let m ← t.manifest o
   IO.eprintln s!"== {m.name} ({t.dir})"
   let t0 ← IO.monoMsNow
@@ -307,16 +393,20 @@ def runOne (o : Options) (t : Target) (graded : IO (Array Graded)) : IO Json := 
   let transcript := o.transcripts.map fun d => System.FilePath.mk d / s!"{m.name}.jsonl"
   if let some d := o.transcripts then IO.FS.createDirAll d
   let stats ← Stats.new transcript
-  -- the first process answers the handshake and the open league; the match leagues start a
-  -- fresh process for every seat of every game
   let (c, hello) ← Client.start "main" cmd o.cfg.limits stats
-  let sub ← Submission.new cmd o.cfg.limits stats
   let base : List (String × Json) :=
     [("name", Json.str m.name), ("author", Json.str m.author), ("language", Json.str m.language),
      ("source", t.source), ("build_seconds", Lean.toJson (buildMs / 1000)),
      ("code", Json.mkObj [("files", Lean.toJson code.files), ("lines", Lean.toJson code.lines),
        ("gzip_bytes", Lean.toJson code.gzipBytes)]),
      ("assets", assetsJson assets)] ++ imageJson cmd
+  return { base, client := c, hello, stats, cmd }
+
+def runOne (o : Options) (t : Target) (graded : IO (Array Graded)) : IO Json := do
+  let ⟨base, c, hello, stats, cmd⟩ ← startTarget o t
+  -- the first process answers the handshake and the open league; the match leagues start a
+  -- fresh process for every seat of every game
+  let sub ← Submission.new cmd o.cfg.limits stats
   match hello with
   | .error e =>
     IO.eprintln s!"  handshake failed: {e}"
@@ -359,20 +449,32 @@ def commitOf (o : Options) : IO String := do
     return if out.exitCode == 0 then out.stdout.trimAscii.toString else ""
   catch _ => return ""
 
-def runCmd (o : Options) : IO UInt32 := do
-  let ts ← targets o
+def sandboxJson (o : Options) : Json :=
+  let sc := o.sandboxCfg
+  if o.sandboxed then
+    Json.mkObj [("runtime", Json.str "docker"), ("cpus", Json.str sc.cpus),
+      ("memory_mb", Lean.toJson sc.memoryMb), ("pids", Lean.toJson sc.pids),
+      ("tmpfs_mb", Lean.toJson sc.tmpfsMb), ("build_timeout_s", Lean.toJson sc.buildTimeoutS),
+      ("network", Json.str "none")]
+  else Json.mkObj [("runtime", Json.str "none")]
+
+/-- The open-league positions and their exact values, computed once when first needed. -/
+def gradedPositions (o : Options) : IO (IO (Array Graded)) := do
   let patterns ← o.cfg.games.mapM fun g => match patternOf? g with
     | some p => pure (g, p)
     | none => throw (IO.userError s!"unknown game pattern {g}")
-  -- the open-league positions and their exact values, computed once when first needed
   let cache ← IO.mkRef (none : Option (Array Graded))
-  let graded : IO (Array Graded) := do
+  return do
     if let some g ← cache.get then return g
     let t0 ← IO.monoMsNow
     let g := gradePositions (openPositions patterns o.cfg.positions o.cfg.seed)
     IO.eprintln s!"== solved {g.size} open-league positions in {(← IO.monoMsNow) - t0} ms"
     cache.set (some g)
     return g
+
+def runCmd (o : Options) : IO UInt32 := do
+  let ts ← targets o
+  let graded ← gradedPositions o
   let mut subs := #[]
   for t in ts do
     let failed (e : String) : IO Json := do
@@ -383,13 +485,7 @@ def runCmd (o : Options) : IO UInt32 := do
       | some e => failed e
       | none => try runOne o t graded catch e => failed (toString e)
     subs := subs.push r
-  let sc := o.sandboxCfg
-  let sandbox := if o.sandboxed then
-      Json.mkObj [("runtime", Json.str "docker"), ("cpus", Json.str sc.cpus),
-        ("memory_mb", Lean.toJson sc.memoryMb), ("pids", Lean.toJson sc.pids),
-        ("tmpfs_mb", Lean.toJson sc.tmpfsMb), ("build_timeout_s", Lean.toJson sc.buildTimeoutS),
-        ("network", Json.str "none")]
-    else Json.mkObj [("runtime", Json.str "none")]
+  let sandbox := sandboxJson o
   let res := Json.mkObj [("protocol", Lean.toJson version), ("lean", Json.str Lean.versionString),
     ("date", Json.str (← utcNow)), ("commit", Json.str (← commitOf o)),
     ("config", Json.mkObj [("leagues", Lean.toJson o.cfg.leagues), ("games", Lean.toJson o.cfg.games),
@@ -401,6 +497,178 @@ def runCmd (o : Options) : IO UInt32 := do
   let md := markdown res o.cfg
   if let some f := o.markdown then IO.FS.writeFile f md
   IO.println md
+  return 0
+
+/-! ## Tournaments -/
+
+/-- The settings of a tournament from the options and `--plan`. -/
+def settingsOf (o : Options) : IO Tournament.Settings := do
+  let mut deals := o.leagueDeals
+  let mut chunk := o.chunk
+  if let some f := o.plan then
+    let p ← IO.ofExcept (Json.parse (← IO.FS.readFile f))
+    for (l, n) in fields (get p ["deals"]) do
+      if !deals.any (·.1 == l) then deals := deals.push (l, Tournament.natOf n)
+    if let some c := (get p ["chunk"]).getNat?.toOption then chunk := max 1 c
+  return { leagues := o.cfg.leagues, games := o.cfg.games, deals
+           defaultDeals := if o.dealsSet then o.cfg.deals else 100
+           seed := o.cfg.seed, chunk, boot := o.boot }
+where fields (j : Json) : List (String × Json) := match j with
+  | .obj kvs => kvs.toList
+  | _ => []
+
+def fmtF (x : Float) : String := toString (round2 x)
+
+/-- The ratings of a tournament as Markdown tables. -/
+def tournamentMarkdown (res : Json) : String := Id.run do
+  let mut out := ""
+  for (l, title) in [("play", "Play league"), ("bidding", "Bidding league"), ("full", "Full league")] do
+    let lg := get res ["tournament", "leagues", l]
+    if lg == .null then continue
+    let ratings := match get lg ["ratings"] with | .arr xs => xs | _ => #[]
+    let sorted := ratings.qsort fun a b => Tournament.floatOf (get a ["rating"]) > Tournament.floatOf (get b ["rating"])
+    out := out ++ s!"\n\n### {title}: ratings\n\nPoints per seat-game better than the house agent, " ++
+      s!"{fmt (get lg ["deals_per_stratum"])} deals per pair and game type, 95% bootstrap intervals.\n\n" ++
+      table ["Rank", "Participant", "Rating", "95% interval", "s.e.", "Deals"]
+        (sorted.zipIdx.map fun (r, k) =>
+          [toString (k + 1), fmt (get r ["name"]), fmt (get r ["rating"]),
+           s!"[{fmt (get r ["ci_low"])}, {fmt (get r ["ci_high"])}]", fmt (get r ["stderr"]),
+           fmt (get r ["deals"])])
+  return out
+
+def mergeAndWrite (o : Options) (shards : Array Json) : IO UInt32 := do
+  let res ← match Tournament.merge shards with
+    | .ok r => pure r
+    | .error e => throw (IO.userError s!"merge: {e}")
+  if let some f := o.json then IO.FS.writeFile f (res.pretty ++ "\n")
+  let c := get res ["config"]
+  let strs (k : String) : Array String := match get c [k] with
+    | .arr xs => xs.filterMap fun x => (x.getStr?).toOption
+    | _ => #[]
+  let cfg := { o.cfg with deals := Tournament.natOf (get c ["deals"]), games := strs "games"
+                          positions := Tournament.natOf (get c ["positions"])
+                          seed := Tournament.natOf (get c ["seed"]) }
+  let md := markdown res cfg ++ tournamentMarkdown res ++ "\n"
+  if let some f := o.markdown then IO.FS.writeFile f md
+  IO.println md
+  return 0
+
+def tournamentCmd (o : Options) : IO UInt32 := do
+  let s ← settingsOf o
+  for l in s.leagues do
+    if !#["open", "play", "bidding", "full"].contains l then throw (IO.userError s!"unknown league {l}")
+  let (shard, shards) := o.shard.getD (0, 1)
+  let ts ← targets o
+  let graded ← gradedPositions o
+  -- every shard builds and starts every submission: the jobs depend on their handshakes
+  let mut started : Array (Target × Option Started × Option String) := #[]
+  for t in ts do
+    match t.error with
+    | some e => started := started.push (t, none, some e)
+    | none =>
+      try
+        let st ← startTarget o t
+        match st.hello with
+        | .ok _ => started := started.push (t, some st, none)
+        | .error e =>
+          IO.eprintln s!"  handshake failed: {e}"
+          let _ ← st.client.close
+          started := started.push (t, some st, some e)
+      catch e => started := started.push (t, none, some (toString e))
+  let mut entrants : Array Tournament.Entrant := #[]
+  for (_, st, err) in started do
+    let (some st, none) := (st, err) | continue
+    let .ok hello := st.hello | continue
+    let name := Tournament.strOf (get (Json.mkObj st.base) ["name"])
+    entrants := entrants.push { name, hello, sub := ← Submission.new st.cmd o.cfg.limits st.stats
+                                tallies := ← Tournament.matchLeagues.mapM fun l => do return (l, ← Tally.new) }
+  let all := Tournament.jobs s (entrants.map fun e => (e.name, e.hello))
+  let mine := Tournament.shardJobs all shard shards
+  IO.eprintln s!"== shard {shard} of {shards}: {mine.size} of {all.size} jobs"
+  let mut outs : Array Tournament.JobOut := #[]
+  let mut counters : Array (String × String × Tournament.LeagueCounters) := #[]
+  try
+    -- the open league with the process of the handshake
+    for j in mine do
+      if j.league != "open" then continue
+      let some (_, some st, none) := started.find? fun (x : Target × Option Started × Option String) =>
+          x.2.1.any fun (st : Started) => Tournament.strOf (get (Json.mkObj st.base) ["name"]) == j.a | continue
+      let .ok hello := st.hello | continue
+      IO.eprintln s!"  open league: {j.a}"
+      let t0 ← IO.monoNanosNow
+      let r ← runOpen st.client hello (← graded)
+      outs := outs.push { job := j, openResult := r, seconds := ((← IO.monoNanosNow) - t0).toFloat / 1.0e9 }
+    for (_, st, _) in started do
+      if let some st := st then let _ ← st.client.close
+    for l in Tournament.matchLeagues do
+      let js := mine.filter (·.league == l)
+      let befores ← entrants.mapM fun e => do return (← e.sub.stats.times.get).size
+      if !js.isEmpty then
+        IO.eprintln s!"  {l} league: {js.size} jobs"
+        outs := outs ++ (← Tournament.runLeague s l js entrants o.cfg.parallel)
+        for e in entrants do e.sub.closeAll
+      for (e, before) in entrants.zip befores do
+        counters := counters.push (e.name, l, ← Tournament.countersOf e l before)
+  finally
+    for (_, st, _) in started do
+      if let some st := st then let _ ← st.client.close
+    for e in entrants do e.sub.closeAll
+  let mut subs := #[]
+  for (t, st, err) in started do
+    let base := (st.map (·.base)).getD [("name", Json.str t.name), ("source", t.source)]
+    match err, st with
+    | none, some st =>
+      let .ok hello := st.hello | continue
+      let name := Tournament.strOf (get (Json.mkObj base) ["name"])
+      subs := subs.push (Json.mkObj (base ++
+        [("capabilities", Lean.toJson hello.capabilities), ("games", Lean.toJson hello.games),
+         ("peak_memory_kb", Lean.toJson (← st.stats.peakKb.get)),
+         ("oom_kills", Lean.toJson (← st.stats.oomKills.get)),
+         ("failures", Lean.toJson (← st.stats.failures.get).size),
+         ("leagues", Json.mkObj ((counters.filter (·.1 == name)).toList.map fun (_, l, c) => (l, c.json)))]))
+    | e, _ =>
+      subs := subs.push (Json.mkObj (base ++ [("error", Json.str (e.getD "no handshake")),
+        ("capabilities", Json.arr #[]), ("games", Json.arr #[])]))
+  let cfg := Json.mkObj (s.json ++ [("positions", Lean.toJson o.cfg.positions),
+    ("timeout_ms", Lean.toJson o.cfg.limits.requestMs), ("hello_timeout_ms", Lean.toJson o.cfg.limits.helloMs),
+    ("sandbox", sandboxJson o)])
+  let out := Json.mkObj [("kind", Json.str "tournament-shard"), ("shard", Lean.toJson shard),
+    ("shards", Lean.toJson shards), ("protocol", Lean.toJson version), ("lean", Json.str Lean.versionString),
+    ("date", Json.str (← utcNow)), ("commit", Json.str (← commitOf o)), ("config", cfg),
+    ("submissions", Json.arr subs), ("jobs", Json.arr (outs.map (·.json)))]
+  if o.shard.isSome then
+    let some f := o.json | throw (IO.userError "tournament --shard needs --json FILE")
+    IO.FS.writeFile f (out.compress ++ "\n")
+    IO.eprintln s!"== wrote shard {shard} of {shards} to {f}"
+    return 0
+  mergeAndWrite o #[out]
+
+def mergeCmd (o : Options) : IO UInt32 := do
+  let some dir := o.shards | throw (IO.userError "merge needs --shards DIR")
+  let mut shards := #[]
+  for e in ← System.FilePath.readDir dir do
+    if e.fileName.endsWith ".json" then
+      shards := shards.push (← IO.ofExcept (Json.parse (← IO.FS.readFile e.path)))
+  mergeAndWrite o shards
+
+def planCmd (o : Options) : IO UInt32 := do
+  let entries ← match parseRegistry (← IO.FS.readFile o.registry) with
+    | .ok es => pure es
+    | .error e => throw (IO.userError s!"{o.registry}: {e}")
+  let n := if !o.paths.isEmpty then o.paths.size
+    else if o.only.isEmpty then entries.size else o.only.size
+  let previous ← match o.previous with
+    | some f =>
+      if ← System.FilePath.pathExists f then
+        match Json.parse (← IO.FS.readFile f) with
+        | .ok j => pure (if get j ["kind"] == Json.str "tournament" then j else .null)
+        | .error e => IO.eprintln s!"ignoring {f}: {e}"; pure .null
+      else pure .null
+    | none => pure .null
+  let opts := { o.planOpts with parallel := o.cfg.parallel }
+  let p := Tournament.plan opts o.cfg.leagues o.cfg.games n previous
+  if let some f := o.json then IO.FS.writeFile f (p.compress ++ "\n")
+  IO.println p.pretty
   return 0
 
 def conformanceCmd (o : Options) : IO UInt32 := do
@@ -426,6 +694,9 @@ def main (args : List String) : IO UInt32 := do
   match cmd with
   | "run" => runCmd o
   | "conformance" => conformanceCmd o
+  | "tournament" => tournamentCmd o
+  | "merge" => mergeCmd o
+  | "plan" => planCmd o
   | "changed" =>
     let some base := o.base | throw (IO.userError "changed needs --base FILE")
     let read (f : String) : IO (Array Entry) := do
