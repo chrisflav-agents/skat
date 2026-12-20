@@ -19,7 +19,8 @@ again after an invalid answer: the request stays pending until an answer passes
 the same check `linkAgent` applies. A few extra fields help the page show the
 choices without knowing the rules (see `docs/play.md`).
 
-The HTTP server (`Skat.Http`) listens on `127.0.0.1` only; every request needs
+The page is plain HTML, CSS and JavaScript in `web/play`, read when the
+session starts. The HTTP server (`Skat.Http`) listens on `127.0.0.1` only; every request needs
 the random token of the run, a `Host` of this server and, if it has an
 `Origin`, this server's origin. No request can start a program: the engines
 are fixed when the session is created.
@@ -30,10 +31,12 @@ namespace Skat.League.Play
 open Lean (Json)
 open Protocol AI Http
 
-/-- The page, embedded in the binary. -/
-def indexHtml : String := include_str "../../web/play/index.html"
-def playJs : String := include_str "../../web/play/play.js"
-def playCss : String := include_str "../../web/play/play.css"
+/-- The files of the page, read from `Config.webDir` when the session is created. -/
+structure Page where
+  html : String
+  js : String
+  css : String
+deriving Inhabited
 
 /-- An engine at the table. -/
 inductive Engine where
@@ -75,6 +78,8 @@ structure Config where
   /-- Log the deals on stderr. -/
   verbose : Bool := true
   http : ServerConfig := {}
+  /-- The directory of the page (`index.html`, `play.js`, `play.css`). -/
+  webDir : System.FilePath := "web/play"
 deriving Inhabited
 
 /-- The request the referee waits for. -/
@@ -98,6 +103,7 @@ structure Session where
   engines : Array Engine
   server : Server
   token : String
+  page : Page
   state : Std.Mutex State
   nextId : IO.Ref Nat
   /-- Names of the seats of the current table and the number of the deal. -/
@@ -309,9 +315,9 @@ def handle (s : Session) (r : Request) (c : Socket) : IO Unit := do
   let isJson := (r.header? "content-type").any fun t =>
     (t.splitOn ";")[0]!.trimAscii.toString.toLower == "application/json"
   match r.method, r.path with
-  | "GET", "/" => send c 200 "text/html; charset=utf-8" (indexHtml.replace "{{TOKEN}}" s.token)
-  | "GET", "/play.js" => send c 200 "text/javascript; charset=utf-8" playJs
-  | "GET", "/play.css" => send c 200 "text/css; charset=utf-8" playCss
+  | "GET", "/" => send c 200 "text/html; charset=utf-8" (s.page.html.replace "{{TOKEN}}" s.token)
+  | "GET", "/play.js" => send c 200 "text/javascript; charset=utf-8" s.page.js
+  | "GET", "/play.css" => send c 200 "text/css; charset=utf-8" s.page.css
   | "GET", "/events" => s.stream r c
   | "POST", "/answer" =>
     if !isJson then return ← sendJson c 415 (Json.mkObj [("error", "Content-Type must be application/json")])
@@ -335,9 +341,13 @@ def create (cfg : Config) (engines : Array Engine) : IO Session := do
   if cfg.mode != "full" && cfg.mode != "play" then throw (IO.userError s!"unknown mode {cfg.mode}")
   for g in cfg.games do
     if (patternOf? g).isNone then throw (IO.userError s!"unknown game pattern {g}")
+  let read (f : String) : IO String := do
+    try IO.FS.readFile (cfg.webDir / f)
+    catch e => throw (IO.userError s!"the page: {e} (run skat-league in the root of the repository)")
+  let page := { html := ← read "index.html", js := ← read "play.js", css := ← read "play.css" }
   let server ← Server.listen cfg.port
   let s : Session :=
-    { cfg, engines, server, token := hexOf (← IO.getRandomBytes 32)
+    { cfg, engines, server, page, token := hexOf (← IO.getRandomBytes 32)
       state := ← Std.Mutex.new {}, nextId := ← IO.mkRef 1, players := ← IO.mkRef #[]
       dealNo := ← IO.mkRef 0, startHand := ← IO.mkRef ∅ }
   let _ ← IO.asTask (prio := .dedicated) (server.serve cfg.http s.handle)

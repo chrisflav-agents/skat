@@ -135,7 +135,8 @@ play:
   --seed N           the deals (default: random)
   --port N           port on 127.0.0.1 (default: any free port)
   --human-timeout S  the house agent answers for you after S seconds (default: no limit)
-  --no-open          do not open the browser"
+  --no-open          do not open the browser
+  --web DIR          the page: index.html, play.js, play.css (default web/play)"
 
 def splitList (s : String) : Array String :=
   ((s.splitOn ",").map (·.trimAscii.toString) |>.filter (· ≠ "")).toArray
@@ -186,6 +187,7 @@ def parseOptions : List String → Options → Except String Options
         let n ← num
         if n < 65536 then pure { o with playCfg.port := n.toUInt16 } else .error "--port expects a port"
       | "--human-timeout" => do pure { o with playCfg.humanTimeoutMs := (← num) * 1000 }
+      | "--web" => pure { o with playCfg.webDir := value }
       | "--parallel" => do pure { o with cfg.parallel := max 1 (← num) }
       | "--timeout" => do pure { o with cfg.limits.requestMs := ← num }
       | "--hello-timeout" => do pure { o with cfg.limits.helloMs := ← num }
