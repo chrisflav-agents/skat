@@ -159,17 +159,43 @@ code { font-size: .9em; }
 
 /-- Click a header to sort its table by that column (numbers by `data-v`). -/
 def sortJs : String := "
-document.querySelectorAll('table.sortable th').forEach((th, i) => th.addEventListener('click', () => {
-  const tbody = th.closest('table').tBodies[0];
-  const desc = !th.classList.contains('desc');
-  th.parentNode.querySelectorAll('th').forEach(h => h.classList.remove('asc', 'desc'));
-  th.classList.add(desc ? 'desc' : 'asc');
-  const key = tr => { const td = tr.children[i]; if (!td) return ''; const v = td.dataset.v;
-    return v !== undefined ? parseFloat(v) : td.textContent.trim().toLowerCase(); };
-  const rows = Array.from(tbody.rows).sort((a, b) => {
-    const x = key(a), y = key(b); const c = x < y ? -1 : x > y ? 1 : 0; return desc ? -c : c; });
-  rows.forEach(r => tbody.appendChild(r));
-}));
+document.querySelectorAll('table.sortable').forEach(table => {
+  const ths = Array.from(table.tHead ? table.tHead.rows[0].cells : []);
+  ths.forEach((th, i) => {
+    th.tabIndex = 0;
+    th.setAttribute('role', 'columnheader');
+    const sort = () => {
+      const tbody = table.tBodies[0];
+      if (!tbody) return;
+      const cells = Array.from(tbody.rows).map(r => r.cells[i]);
+      const numeric = cells.some(td => td && td.dataset.v !== undefined);
+      const wasDesc = th.getAttribute('aria-sort') === 'descending';
+      const wasAsc = th.getAttribute('aria-sort') === 'ascending';
+      const desc = wasAsc ? true : wasDesc ? false : numeric;
+      ths.forEach(h => { h.removeAttribute('aria-sort'); h.classList.remove('asc', 'desc'); });
+      th.setAttribute('aria-sort', desc ? 'descending' : 'ascending');
+      th.classList.add(desc ? 'desc' : 'asc');
+      const key = tr => {
+        const td = tr.cells[i];
+        if (!td) return null;
+        if (numeric) { const v = parseFloat(td.dataset.v); return Number.isFinite(v) ? v : null; }
+        const t = td.textContent.trim();
+        return t === '' || t === '\u2013' ? null : t;
+      };
+      const rows = Array.from(tbody.rows).map((r, n) => [r, key(r), n]);
+      rows.sort((a, b) => {
+        if (a[1] === null && b[1] === null) return a[2] - b[2];
+        if (a[1] === null) return 1;
+        if (b[1] === null) return -1;
+        const c = numeric ? a[1] - b[1] : a[1].localeCompare(b[1], undefined, { numeric: true, sensitivity: 'base' });
+        return (desc ? -c : c) || a[2] - b[2];
+      });
+      rows.forEach(r => tbody.appendChild(r[0]));
+    };
+    th.addEventListener('click', sort);
+    th.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); sort(); } });
+  });
+});
 "
 
 /-! ## Cells -/
