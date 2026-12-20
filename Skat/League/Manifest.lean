@@ -536,15 +536,22 @@ deriving Inhabited
 Code size of a submission: the regular files named by `code` (relative to
 `dir`; leaving `dir`, by `..`, an absolute path or a symbolic link, is only
 allowed for directories of this repository, `isLocal`), skipping build
-directories, symbolic links, binary files and files over `maxCodeFileBytes`.
+directories, symbolic links, binary files, files over `maxCodeFileBytes` and
+the `assets` (paths relative to `dir`).
 -/
-def codeSize (dir : System.FilePath) (code : Array String) (isLocal : Bool) : IO CodeSize := do
+def codeSize (dir : System.FilePath) (code : Array String) (isLocal : Bool)
+    (assets : Array String := #[]) : IO CodeSize := do
   let mut found : Array System.FilePath := #[]
   for c in code do
     if !isLocal && !(← staysInside dir c) then
       throw (IO.userError s!"code path {c} leaves the submission directory")
     found := found ++ (← collect (dir / c))
-  let files := (found.map toString).qsort (· < ·) |>.toList.eraseDups
+  -- assets are not code (they count for the model size)
+  let real (p : System.FilePath) : IO String := do
+    try return (← IO.FS.realPath p).toString catch _ => return p.toString
+  let skip ← assets.mapM fun (a : String) => real (dir / a)
+  let kept ← if skip.isEmpty then pure found else found.filterM fun f => return !skip.contains (← real f)
+  let files := (kept.map toString).qsort (· < ·) |>.toList.eraseDups
   let mut lines := 0
   let mut texts : Array String := #[]
   for f in files do
