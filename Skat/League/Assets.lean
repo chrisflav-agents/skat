@@ -82,7 +82,8 @@ to curl: every hop is checked against `allowedHosts` before it is requested.
 `-q` keeps curl from reading a `.curlrc`; `--proto =https` refuses any other
 protocol.
 -/
-def fetchUrl (cfg : AssetConfig) (url : String) (dest : System.FilePath) (maxBytes : Nat) : IO Unit := do
+def fetchUrl (cfg : AssetConfig) (url : String) (dest : System.FilePath) (maxBytes : Nat)
+    (why : String := "the limit") : IO Unit := do
   let mut url := url
   for _ in [0:maxRedirects + 1] do
     unless allowedUrl url do
@@ -93,7 +94,7 @@ def fetchUrl (cfg : AssetConfig) (url : String) (dest : System.FilePath) (maxByt
       "--write-out", "%{http_code} %{redirect_url}", "--url", url]
     let out ← IO.Process.output { cmd := cfg.curl, args, stdin := .null }
     if out.exitCode == 63 then
-      throw (IO.userError s!"{url}: more than {maxBytes} bytes (the declared size or the limit per asset)")
+      throw (IO.userError s!"{url}: more than {maxBytes} bytes ({why})")
     if out.exitCode != 0 then
       throw (IO.userError s!"{url}: download failed (curl exit code {out.exitCode}): {out.stderr.trimAscii}")
     let (code, next) := match (out.stdout.trimAscii.toString.splitOn " ") with
@@ -101,7 +102,7 @@ def fetchUrl (cfg : AssetConfig) (url : String) (dest : System.FilePath) (maxByt
       | [] => ("", "")
     if code == "200" then
       if (← fileSize dest) > maxBytes then
-        throw (IO.userError s!"{url}: more than {maxBytes} bytes (the declared size or the limit per asset)")
+        throw (IO.userError s!"{url}: more than {maxBytes} bytes ({why})")
       return
     if ["301", "302", "303", "307", "308"].contains code && !next.isEmpty then
       url := next
@@ -118,14 +119,21 @@ deriving Inhabited
 /--
 The file of an asset in the cache, downloaded (or, for a local source, copied
 from `root`, this repository) and checked first if needed. `isLocal`: the
-submission is a directory of this repository.
+submission is a directory of this repository; a download stops after `budget`
+bytes (what is left of the total cap).
 -/
-def fetchAsset (cfg : AssetConfig) (root : System.FilePath) (isLocal : Bool) (a : Asset) :
-    IO System.FilePath := do
+def fetchAsset (cfg : AssetConfig) (root : System.FilePath) (isLocal : Bool) (a : Asset)
+    (budget : Nat := cfg.limits.maxTotalBytes) : IO System.FilePath := do
   if a.isLocalSource && !isLocal then
     throw (IO.userError (s!"{a.url} is not a GitHub release download (files of this repository " ++
       "are only allowed for its own directories)"))
-  let maxBytes := min cfg.limits.maxFileBytes (a.size.getD cfg.limits.maxFileBytes)
+  let lim := cfg.limits
+  let maxBytes := min budget (min lim.maxFileBytes (a.size.getD lim.maxFileBytes))
+  let why :=
+    if maxBytes == budget && budget < min lim.maxFileBytes (a.size.getD lim.maxFileBytes) then
+      s!"what is left of the limit of {lim.maxTotalBytes} bytes in total"
+    else if a.size == some maxBytes then "the declared size"
+    else "the limit per asset"
   let checkSize (f : System.FilePath) : IO Unit := do
     let bytes ← fileSize f
     if bytes > cfg.limits.maxFileBytes then
@@ -145,9 +153,9 @@ def fetchAsset (cfg : AssetConfig) (root : System.FilePath) (isLocal : Bool) (a 
       let src := root / a.url
       if !(← src.pathExists) || (← src.isDir) then throw (IO.userError s!"{src}: no such file")
       if (← fileSize src) > maxBytes then
-        throw (IO.userError s!"{src}: more than {maxBytes} bytes (the declared size or the limit per asset)")
+        throw (IO.userError s!"{src}: more than {maxBytes} bytes ({why})")
       IO.FS.writeBinFile tmp (← IO.FS.readBinFile src)
-    else fetchUrl cfg a.url tmp maxBytes
+    else fetchUrl cfg a.url tmp maxBytes why
     checkSize tmp
     let h ← sha256File tmp
     if h != a.sha256 then
@@ -183,7 +191,8 @@ def placeAssets (cfg : AssetConfig) (root dir : System.FilePath) (isLocal : Bool
   let mut files := #[]
   let mut total := 0
   for (a, missing) in todo do
-    let file ← try fetchAsset cfg root isLocal a catch e => fail a (toString e)
+    let budget := cfg.limits.maxTotalBytes - total
+    let file ← try fetchAsset cfg root isLocal a budget catch e => fail a (toString e)
     let bytes ← fileSize file
     total := total + bytes
     if total > cfg.limits.maxTotalBytes then
