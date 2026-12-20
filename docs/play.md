@@ -85,7 +85,8 @@ The server is meant for one browser tab on the same machine:
   `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and a
   `Content-Security-Policy` that only allows the page's own script and style.
 - Request heads are limited to 16 KiB, bodies to 64 KiB, connections to 32 at
-  a time (more get `503` at once). A head with a line without a colon, or with
+  a time (more get `503` at once; their requests are read and dropped for up to a
+  second, so that the answer is not lost to a connection reset). A head with a line without a colon, or with
   more than one `Host`, `Content-Length` or `Origin` header, gets `400`.
 - The token is compared in constant time.
 - The token is in the URL, so it appears in the history of the browser and,
@@ -217,7 +218,9 @@ Press Ctrl-C (or send `SIGTERM`) to stop at once. The engines run in process
 groups and sessions of their own, so the terminal's interrupt reaches only
 `skat-league play`; on `SIGINT` or `SIGTERM` it kills every engine process
 (with everything it started, even a hung one) and removes its container, then
-exits with status 130 (`SIGINT`) or 143 (`SIGTERM`). `POST /quit` instead ends
+exits. This holds from the start of the first engine on: an engine that is
+still in its handshake, or that does not exit after `bye` while it is being
+closed, is killed too. It then exits with status 130 (`SIGINT`) or 143 (`SIGTERM`). `POST /quit` instead ends
 the session after the current deal and prints the scores.
 
 If `skat-league play` itself is killed with `SIGKILL` (or crashes), it cannot

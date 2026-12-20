@@ -688,6 +688,18 @@ partial def waitGone (pid : String) (ms : Nat := 10000) : IO Bool := do
     loop
   loop
 
+/-- The ids in `main.pid` and `sleep.pid` of a test submission, once both are written. -/
+partial def waitPids (dir : System.FilePath) (ms : Nat := 5000) : IO (List String) := do
+  let deadline := (← IO.monoMsNow) + ms
+  let rec loop : IO (List String) := do
+    let read (f : String) : IO String := do
+      try return (← IO.FS.readFile (dir / f)).trimAscii.toString catch _ => return ""
+    let pids ← ["main.pid", "sleep.pid"].mapM read
+    if pids.all (!·.isEmpty) || (← IO.monoMsNow) ≥ deadline then return pids
+    IO.sleep 50
+    loop
+  loop
+
 open Skat.League in
 def testClient : TestM Unit := do
   let limits : Limits := { helloMs := 3000, requestMs := 300, graceMs := 100, maxLineBytes := 1000 }
@@ -747,7 +759,36 @@ while :; do sleep 1; done"
   let ms := (← IO.monoMsNow) - start
   check "client: blocked writes time out" ((r matches .error _) && ms < 3000) s!"{ms} ms"
   let _ ← c.close
-  for cmd in [stray, long, hang, deaf] do sh s!"rm -rf {cmd.dir.toString.quote}"
+  -- abort while the process is being closed: it ignores bye, EOF and SIGTERM, so `close` waits
+  let linger ← shSubmission "trap '' TERM
+IFS= read -r line; hello \"$(idof \"$line\")\"
+sleep 1000 & echo $! > sleep.pid
+echo $$ > main.pid
+wait"
+  let (c, _) ← Client.start "linger" linger limits (← Stats.new)
+  let closing ← IO.asTask (prio := .dedicated) c.close
+  let pids ← waitPids linger.dir
+  IO.sleep 300
+  let start ← IO.monoMsNow
+  c.abort
+  let gone := pids.all (!·.isEmpty) && (← pids.allM (waitGone · 1000))
+  check "client: abort kills a process that is being closed" (gone && (← IO.monoMsNow) - start < 1500) s!"{pids}"
+  let _ ← IO.wait closing
+  -- abort while the process is starting: it never answers the handshake
+  let slow ← shSubmission "trap '' TERM
+sleep 1000 & echo $! > sleep.pid
+echo $$ > main.pid
+wait"
+  let c ← Client.new "slow" slow limits (← Stats.new)
+  let starting ← IO.asTask (prio := .dedicated) c.connect
+  let pids ← waitPids slow.dir
+  let start ← IO.monoMsNow
+  c.abort
+  let gone := pids.all (!·.isEmpty) && (← pids.allM (waitGone · 1000))
+  check "client: abort kills a process in its handshake" (gone && (← IO.monoMsNow) - start < 1500) s!"{pids}"
+  check "client: the handshake fails" ((← IO.wait starting) matches .ok (.error _))
+  check "client: an aborted client starts no process" ((← c.connect) matches .error _)
+  for cmd in [stray, long, hang, deaf, linger, slow] do sh s!"rm -rf {cmd.dir.toString.quote}"
 
 open Skat.League in
 def testSandbox : TestM Unit := do
@@ -1343,8 +1384,12 @@ def testHttp : TestM Unit := do
   check "http: transient accept errors"
     (Http.transientAcceptError (.resourceExhausted none 24 "too many open files") &&
      Http.transientAcceptError (.interrupted "accept" 4 "interrupted system call") &&
-     Http.transientAcceptError (.otherError 103 "software caused connection abort"))
-  check "http: a permanent accept error" (!Http.transientAcceptError (.invalidArgument none 9 "bad file descriptor"))
+     Http.transientAcceptError (.otherError Http.econnaborted "software caused connection abort") &&
+     Http.transientAcceptError (.permissionDenied none Http.econnaborted "x") &&
+     Http.transientAcceptError (.otherError (0 - Http.econnaborted) "x"))
+  check "http: a permanent accept error"
+    (!Http.transientAcceptError (.invalidArgument none 9 "bad file descriptor") &&
+     !Http.transientAcceptError (.otherError 5 "software caused connection abort"))
   -- connections over the limit get a 503 from the accept loop, the others are not disturbed
   let srv ← Http.Server.listen
   let log ← IO.mkRef (#[] : Array String)
@@ -1357,6 +1402,12 @@ def testHttp : TestM Unit := do
   let over ← try some <$> Http.request srv.port "GET" "/" #[("Host", "x")] (ms := 3000) catch _ => pure none
   check "http: a connection over the limit gets 503 at once"
     (over.any (·.status == 503) && (← IO.monoMsNow) - start < 2000) s!"{over.map (·.status)}"
+  -- the request is drained, not left unread: closing with unread data would send a reset
+  let bigBody := ByteArray.mk (Array.replicate 200000 97)
+  let big ← try some <$> Http.request srv.port "POST" "/" #[("Host", "x")] bigBody (ms := 3000)
+    catch _ => pure none
+  check "http: a refused request with a large body still gets its 503" (big.any (·.status == 503))
+    s!"{big.map (·.status)}"
   for c in idle do try c.close catch _ => pure ()
   IO.sleep 200
   let ok ← Http.request srv.port "GET" "/" #[("Host", "x")]
