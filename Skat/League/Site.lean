@@ -535,7 +535,8 @@ def runSummary (run : Json) (file : String) (root : String) : String :=
   s!"{esc (fmt (get cfg ["positions"]))} open positions per game type, " ++
   (if get run ["tournament"] != .null then
     s!"a tournament of every pair ({String.join ((fields (get cfg ["deals_by_league"])).map fun (l, n) =>
-      s!"{esc (fmt n)} deals per game type in {esc l}, ")}{esc (fmt (get cfg ["shards"]))} shards), "
+      s!"{esc (fmt n)} deals{if l == "play" then " per game type" else ""} in the {esc l} league, ")}" ++
+      s!"{esc (fmt (get cfg ["shards"]))} shards), "
   else s!"{esc (fmt (get cfg ["deals"]))} deals per match, ") ++
   s!"{esc (fmt (get cfg ["timeout_ms"]))} ms per answer, " ++
   s!"{sandbox}.</p>\n"
