@@ -1,0 +1,585 @@
+{
+  "tournament": {
+    "leagues": {
+      "play": {
+        "strata": [
+          "suit",
+          "null"
+        ],
+        "ratings": [
+          {
+            "stderr": 0,
+            "rating": 0,
+            "name": "house agent",
+            "deals": 9,
+            "ci_low": 0,
+            "ci_high": 0
+          },
+          {
+            "stderr": 0,
+            "rating": 0,
+            "name": "house",
+            "deals": 9,
+            "ci_low": 0,
+            "ci_high": 0
+          },
+          {
+            "stderr": 17.69,
+            "rating": -22.56,
+            "name": "random-python",
+            "deals": 6,
+            "ci_low": -47.41,
+            "ci_high": 18.44
+          }
+        ],
+        "participants": [
+          "house agent",
+          "house",
+          "random-python"
+        ],
+        "pairs": [
+          {
+            "stderr": 0,
+            "sd": 0,
+            "mean": 0,
+            "deals": 6,
+            "by_game": {
+              "suit": {
+                "stderr": 0,
+                "n": 3,
+                "mean": 0
+              },
+              "null": {
+                "stderr": 0,
+                "n": 3,
+                "mean": 0
+              }
+            },
+            "b": "house agent",
+            "a": "house"
+          },
+          {
+            "stderr": 21.84,
+            "sd": 37.83,
+            "mean": -22.56,
+            "deals": 3,
+            "by_game": {
+              "suit": {
+                "stderr": 21.84,
+                "n": 3,
+                "mean": -22.56
+              }
+            },
+            "b": "house agent",
+            "a": "random-python"
+          },
+          {
+            "stderr": 21.84,
+            "sd": 37.83,
+            "mean": -22.56,
+            "deals": 3,
+            "by_game": {
+              "suit": {
+                "stderr": 21.84,
+                "n": 3,
+                "mean": -22.56
+              }
+            },
+            "b": "house",
+            "a": "random-python"
+          }
+        ],
+        "deals_per_stratum": 3,
+        "deal_seconds": 7.72,
+        "by_game": {
+          "suit": [
+            {
+              "stderr": 0,
+              "rating": 0,
+              "name": "house agent",
+              "deals": 6,
+              "ci_low": 0,
+              "ci_high": 0
+            },
+            {
+              "stderr": 0,
+              "rating": 0,
+              "name": "house",
+              "deals": 6,
+              "ci_low": 0,
+              "ci_high": 0
+            },
+            {
+              "stderr": 17.09,
+              "rating": -22.56,
+              "name": "random-python",
+              "deals": 6,
+              "ci_low": -56.11,
+              "ci_high": 18.44
+            }
+          ],
+          "null": [
+            {
+              "stderr": 0,
+              "rating": 0,
+              "name": "house agent",
+              "deals": 3,
+              "ci_low": 0,
+              "ci_high": 0
+            },
+            {
+              "stderr": 0,
+              "rating": 0,
+              "name": "house",
+              "deals": 3,
+              "ci_low": 0,
+              "ci_high": 0
+            }
+          ]
+        }
+      },
+      "full": {
+        "strata": [
+          "deals"
+        ],
+        "ratings": [
+          {
+            "stderr": 0,
+            "rating": 0,
+            "name": "house agent",
+            "deals": 3,
+            "ci_low": 0,
+            "ci_high": 0
+          },
+          {
+            "stderr": 0,
+            "rating": 0,
+            "name": "house",
+            "deals": 3,
+            "ci_low": 0,
+            "ci_high": 0
+          }
+        ],
+        "participants": [
+          "house agent",
+          "house"
+        ],
+        "pairs": [
+          {
+            "stderr": 0,
+            "sd": 0,
+            "mean": 0,
+            "deals": 3,
+            "by_game": {
+              "deals": {
+                "stderr": 0,
+                "n": 3,
+                "mean": 0
+              }
+            },
+            "b": "house agent",
+            "a": "house"
+          }
+        ],
+        "deals_per_stratum": 3,
+        "deal_seconds": 10.31,
+        "by_game": {}
+      },
+      "bidding": {
+        "strata": [
+          "deals"
+        ],
+        "ratings": [
+          {
+            "stderr": 0,
+            "rating": 0,
+            "name": "house agent",
+            "deals": 3,
+            "ci_low": 0,
+            "ci_high": 0
+          },
+          {
+            "stderr": 0,
+            "rating": 0,
+            "name": "house",
+            "deals": 3,
+            "ci_low": 0,
+            "ci_high": 0
+          }
+        ],
+        "participants": [
+          "house agent",
+          "house"
+        ],
+        "pairs": [
+          {
+            "stderr": 0,
+            "sd": 0,
+            "mean": 0,
+            "deals": 3,
+            "by_game": {
+              "deals": {
+                "stderr": 0,
+                "n": 3,
+                "mean": 0
+              }
+            },
+            "b": "house agent",
+            "a": "house"
+          }
+        ],
+        "deals_per_stratum": 3,
+        "deal_seconds": 4.24,
+        "by_game": {}
+      }
+    },
+    "boot": 300
+  },
+  "submissions": [
+    {
+      "source": {
+        "path": "examples/house"
+      },
+      "peak_memory_kb": 336988,
+      "oom_kills": 0,
+      "name": "house",
+      "leagues": {
+        "play": {
+          "time_play": {
+            "p95_ms": 258.52,
+            "median_ms": 3.25,
+            "max_ms": 2317.15,
+            "count": 738
+          },
+          "time_bidding": {
+            "p95_ms": 0,
+            "median_ms": 0,
+            "max_ms": 0,
+            "count": 0
+          },
+          "points_per_game": 15.5,
+          "passed": 0,
+          "invalid_examples": [],
+          "invalid": 0,
+          "house_points_per_game": 15.5,
+          "house_declared_won": 12,
+          "house_declared": 18,
+          "games": 36,
+          "diff": {
+            "stderr": 0,
+            "n": 6,
+            "mean": 0
+          },
+          "delegated": 0,
+          "declared_won": 12,
+          "declared": 18,
+          "deals": 6,
+          "by_game": {
+            "suit": {
+              "points_per_game": 16.56,
+              "passed": 0,
+              "house_points_per_game": 16.56,
+              "house_declared_won": 6,
+              "house_declared": 9,
+              "games": 18,
+              "diff": {
+                "stderr": 0,
+                "n": 3,
+                "mean": 0
+              },
+              "declared_won": 6,
+              "declared": 9,
+              "deals": 3
+            },
+            "null": {
+              "points_per_game": 14.44,
+              "passed": 0,
+              "house_points_per_game": 14.44,
+              "house_declared_won": 6,
+              "house_declared": 9,
+              "games": 18,
+              "diff": {
+                "stderr": 0,
+                "n": 3,
+                "mean": 0
+              },
+              "declared_won": 6,
+              "declared": 9,
+              "deals": 3
+            }
+          }
+        },
+        "full": {
+          "time_play": {
+            "p95_ms": 344.75,
+            "median_ms": 2.9,
+            "max_ms": 1382.69,
+            "count": 270
+          },
+          "time_bidding": {
+            "p95_ms": 4.1,
+            "median_ms": 0.97,
+            "max_ms": 13.02,
+            "count": 63
+          },
+          "points_per_game": 17.78,
+          "passed": 0,
+          "invalid_examples": [],
+          "invalid": 0,
+          "house_points_per_game": 17.78,
+          "house_declared_won": 6,
+          "house_declared": 9,
+          "games": 18,
+          "diff": {
+            "stderr": 0,
+            "n": 3,
+            "mean": 0
+          },
+          "delegated": 0,
+          "declared_won": 6,
+          "declared": 9,
+          "deals": 3,
+          "by_game": {
+            "suit": {
+              "won": 6,
+              "mean_score": 10,
+              "declared": 9
+            }
+          }
+        },
+        "bidding": {
+          "time_play": {
+            "p95_ms": 0,
+            "median_ms": 0,
+            "max_ms": 0,
+            "count": 0
+          },
+          "time_bidding": {
+            "p95_ms": 2.9,
+            "median_ms": 0.27,
+            "max_ms": 6.05,
+            "count": 48
+          },
+          "points_per_game": 8.44,
+          "passed": 6,
+          "invalid_examples": [],
+          "invalid": 0,
+          "house_points_per_game": 8.44,
+          "house_declared_won": 3,
+          "house_declared": 6,
+          "games": 18,
+          "diff": {
+            "stderr": 0,
+            "n": 3,
+            "mean": 0
+          },
+          "delegated": 0,
+          "declared_won": 3,
+          "declared": 6,
+          "deals": 3,
+          "by_game": {
+            "suit": {
+              "won": 3,
+              "mean_score": -2,
+              "declared": 6
+            }
+          }
+        }
+      },
+      "language": "Lean 4",
+      "games": [
+        "suit",
+        "grand",
+        "null"
+      ],
+      "failures": 0,
+      "code": {
+        "lines": 1068,
+        "gzip_bytes": 15925,
+        "files": 7
+      },
+      "capabilities": [
+        "bidding",
+        "play"
+      ],
+      "build_seconds": 0,
+      "author": "Christian Merten"
+    },
+    {
+      "source": {
+        "path": "examples/random-python"
+      },
+      "peak_memory_kb": 9752,
+      "oom_kills": 0,
+      "name": "random-python",
+      "leagues": {
+        "play": {
+          "time_play": {
+            "p95_ms": 7.29,
+            "median_ms": 1.54,
+            "max_ms": 55.57,
+            "count": 540
+          },
+          "time_bidding": {
+            "p95_ms": 0,
+            "median_ms": 0,
+            "max_ms": 0,
+            "count": 0
+          },
+          "points_per_game": 6.96,
+          "passed": 0,
+          "invalid_examples": [],
+          "invalid": 0,
+          "house_points_per_game": 29.52,
+          "house_declared_won": 8,
+          "house_declared": 9,
+          "games": 18,
+          "diff": {
+            "stderr": 21.84,
+            "n": 3,
+            "mean": -22.56
+          },
+          "delegated": 0,
+          "declared_won": 6,
+          "declared": 9,
+          "deals": 3,
+          "by_game": {
+            "suit": {
+              "points_per_game": 6.96,
+              "passed": 0,
+              "house_points_per_game": 29.52,
+              "house_declared_won": 8,
+              "house_declared": 9,
+              "games": 18,
+              "diff": {
+                "stderr": 21.84,
+                "n": 3,
+                "mean": -22.56
+              },
+              "declared_won": 6,
+              "declared": 9,
+              "deals": 3
+            }
+          }
+        }
+      },
+      "language": "Python 3",
+      "games": [
+        "suit"
+      ],
+      "failures": 0,
+      "code": {
+        "lines": 50,
+        "gzip_bytes": 908,
+        "files": 2
+      },
+      "capabilities": [
+        "play"
+      ],
+      "build_seconds": 0,
+      "author": "Christian Merten"
+    },
+    {
+      "source": {
+        "path": "examples/reference-solver"
+      },
+      "peak_memory_kb": 100364,
+      "oom_kills": 0,
+      "name": "reference-solver",
+      "leagues": {
+        "open": {
+          "summary": {
+            "wrong": 0,
+            "time": {
+              "p95_ms": 99.32,
+              "median_ms": 2.64,
+              "max_ms": 99.32,
+              "count": 2
+            },
+            "positions": 2,
+            "failed": 0,
+            "correct": 2
+          },
+          "skipped": 0,
+          "mistakes": [],
+          "by_game": {
+            "suit": {
+              "wrong": 0,
+              "time": {
+                "p95_ms": 99.32,
+                "median_ms": 99.32,
+                "max_ms": 99.32,
+                "count": 1
+              },
+              "positions": 1,
+              "failed": 0,
+              "correct": 1
+            },
+            "null": {
+              "wrong": 0,
+              "time": {
+                "p95_ms": 2.64,
+                "median_ms": 2.64,
+                "max_ms": 2.64,
+                "count": 1
+              },
+              "positions": 1,
+              "failed": 0,
+              "correct": 1
+            }
+          }
+        }
+      },
+      "language": "Lean 4",
+      "games": [
+        "suit",
+        "grand",
+        "null"
+      ],
+      "failures": 0,
+      "code": {
+        "lines": 743,
+        "gzip_bytes": 11309,
+        "files": 3
+      },
+      "capabilities": [
+        "solve"
+      ],
+      "build_seconds": 0,
+      "author": "Christian Merten"
+    }
+  ],
+  "protocol": 1,
+  "lean": "4.37.1",
+  "kind": "tournament",
+  "date": "2026-12-13T03:17:00Z",
+  "config": {
+    "timeout_ms": 10000,
+    "shards": 1,
+    "seed": 1,
+    "sandbox": {
+      "runtime": "none"
+    },
+    "positions": 1,
+    "leagues": [
+      "open",
+      "play",
+      "bidding",
+      "full"
+    ],
+    "hello_timeout_ms": 30000,
+    "games": [
+      "suit",
+      "null"
+    ],
+    "deals_by_league": {
+      "play": 3,
+      "full": 3,
+      "bidding": 3
+    },
+    "deals": 3,
+    "chunk": 3,
+    "boot": 300
+  },
+  "commit": "89ea4a0"
+}

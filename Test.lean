@@ -768,6 +768,33 @@ def testSite : TestM Unit := do
   check "site: capabilities on the submission page" (has house "bidding, play" && has house "suit, grand, null")
   check "site: peak memory" (has index ">176<")
   check "site: code size" (has house "lines")
+  check "site: league pages without tournaments" (has (file "leagues/play.html") "No tournament yet")
+  -- tournaments: ratings, by game type, head to head, history
+  let tdir : System.FilePath := "tests/site/tournaments"
+  let mut truns := runs.pop
+  for e in ← tdir.readDir do
+    match Lean.Json.parse (← IO.FS.readFile e.path) with
+    | .ok j => truns := truns.push { file := e.fileName, json := j }
+    | .error err => check s!"site fixture {e.fileName}" false err
+  -- an untrusted name in the ratings and pairs of the latest tournament
+  let evil := "<script>alert(2)</script>"
+  let rename (j : Lean.Json) : Lean.Json :=
+    Lean.Json.parse ((j.compress.replace "\"random-python\"" s!"\"{evil}\"")) |>.toOption |>.getD j
+  truns := truns.modify (truns.size - 1) fun r => { r with json := rename r.json }
+  let tfiles := generate "https://github.com/chrisflav/skat" truns "<p>METHODS</p>"
+  let tfile (p : String) : String := ((tfiles.find? (·.1 == p)).map (·.2)).getD ""
+  let tindex := tfile "index.html"
+  let tplay := tfile "leagues/play.html"
+  check "site: ratings on the overview" (has tindex "95% interval" && has tindex "leagues/play.html"
+    && has tindex "id=\"play-house\"")
+  check "site: league page" (has tplay "Ratings by game type" && has tplay "Head to head"
+    && has tplay "id=\"history\"" && has tplay "<polyline" && has tplay "Against the house agent")
+  check "site: intervals drawn" (has tplay "class=\"forest\"" && has tplay "class=\"ci\"")
+  check "site: the history of every tournament" (has tplay "2026-12-13T03:17:00Z" && has tplay "2026-12-20T03:17:00Z")
+  check "site: tournaments escape untrusted names" (!has (String.join (tfiles.toList.map (·.2))) "<script>alert(2)"
+    && has tplay "&lt;script&gt;alert(2)&lt;/script&gt;")
+  check "site: runs of both kinds" (has (tfile "runs.html") ">tournament<" && has (tfile "runs.html") ">run<")
+  check "site: ratings on the submission page" (has (tfile "submissions/house.html") "Play league: rating")
 
 section Ratings
 open Skat.League Skat.League.Rating Skat.League.Tournament
