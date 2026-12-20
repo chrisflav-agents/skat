@@ -24,14 +24,15 @@ const TEXT = {
     discardQ: "Choose two cards to put away (the dashed ones came from the skat).", putAway: "Put away",
     declareQ: (b) => `Announce your game (bid ${b}):`,
     playQ: "Play a card.",
-    bids: (p, v) => `${p} bids ${v}.`, passes: (p) => `${p} passes.`,
-    holds: (p, v) => `${p} holds${v ? " " + v : ""}.`,
+    bids: (p, v) => `${p} bids ${v}.`, passes: (p) => `${p} passes.`, holds: (p) => `${p} holds.`,
+    bidsYou: (_, v) => `You bid ${v}.`, passesYou: () => "You pass.", holdsYou: () => "You hold.",
     passedIn: "Everybody passed: the deal is not played.",
-    declared: (p, g) => `${p} plays ${g}.`,
-    gameLine: (p, g, b) => `${p} plays ${g}, bid ${b}.`,
-    takes: (p) => `${p} takes the trick.`,
+    declared: (p, g) => `${p} plays ${g}.`, declaredYou: (_, g) => `You play ${g}.`,
+    gameLine: (p, g, b) => `${p} plays ${g}, bid ${b}.`, gameLineYou: (_, g, b) => `You play ${g}, bid ${b}.`,
     won: (p, g, pts, s) => `${p} won ${g} with ${pts} points: ${s > 0 ? "+" : ""}${s}.`,
     lost: (p, g, pts, s) => `${p} lost ${g} with ${pts} points: ${s}.`,
+    wonYou: (_, g, pts, s) => `You won ${g} with ${pts} points: +${s}.`,
+    lostYou: (_, g, pts, s) => `You lost ${g} with ${pts} points: ${s}.`,
     overbid: " (overbid)",
     newDeal: (n, seat) => `Deal ${n}: you are ${seat}.`,
     unknownRequest: "unsupported request",
@@ -56,14 +57,16 @@ const TEXT = {
     discardQ: "Wähle zwei Karten zum Drücken (die gestrichelten kamen aus dem Skat).", putAway: "Drücken",
     declareQ: (b) => `Sag dein Spiel an (gereizt bis ${b}):`,
     playQ: "Spiel eine Karte.",
-    bids: (p, v) => `${p} reizt ${v}.`, passes: (p) => `${p} passt.`,
-    holds: (p, v) => `${p} hält${v ? " " + v : ""}.`,
+    bids: (p, v) => `${p} reizt ${v}.`, passes: (p) => `${p} passt.`, holds: (p) => `${p} hält.`,
+    bidsYou: (_, v) => `Du reizt ${v}.`, passesYou: () => "Du passt.", holdsYou: () => "Du hältst.",
     passedIn: "Alle haben gepasst: das Spiel wird eingemischt.",
-    declared: (p, g) => `${p} spielt ${g}.`,
+    declared: (p, g) => `${p} spielt ${g}.`, declaredYou: (_, g) => `Du spielst ${g}.`,
     gameLine: (p, g, b) => `${p} spielt ${g}, gereizt bis ${b}.`,
-    takes: (p) => `${p} bekommt den Stich.`,
+    gameLineYou: (_, g, b) => `Du spielst ${g}, gereizt bis ${b}.`,
     won: (p, g, pts, s) => `${p} gewinnt ${g} mit ${pts} Augen: ${s > 0 ? "+" : ""}${s}.`,
     lost: (p, g, pts, s) => `${p} verliert ${g} mit ${pts} Augen: ${s}.`,
+    wonYou: (_, g, pts, s) => `Du gewinnst ${g} mit ${pts} Augen: +${s}.`,
+    lostYou: (_, g, pts, s) => `Du verlierst ${g} mit ${pts} Augen: ${s}.`,
     overbid: " (überreizt)",
     newDeal: (n, seat) => `Spiel ${n}: du sitzt in ${seat}.`,
     unknownRequest: "unsupported request",
@@ -77,6 +80,8 @@ const TEXT = {
 
 let lang = (localStorage.getItem("skat-lang") || (navigator.language || "en")).startsWith("de") ? "de" : "en";
 const t = (k) => TEXT[lang][k];
+// A sentence about the player in `seat`: the second person for yourself.
+const say = (k, seat, ...args) => (seat === S.seat ? t(k + "You") : t(k))(name(seat), ...args);
 
 // ---------------------------------------------------------------- state
 
@@ -177,9 +182,9 @@ function renderSeats() {
     if (s === S.seat) li.classList.add("me");
     ol.append(li);
   }
-  $("game").textContent = S.game
-    ? t("gameLine")(name(S.declarer), gameLabel(S.game), S.bid)
-    : "";
+  $("game").textContent = !S.game ? ""
+    : S.bid ? say("gameLine", S.declarer, gameLabel(S.game), S.bid)
+    : say("declared", S.declarer, gameLabel(S.game));
 }
 
 function renderTrick(id, cards, leader) {
@@ -454,6 +459,7 @@ function onRequest(m) {
   if (m.hand) S.hand = m.hand;
   if (m.type === "discard") S.skatCards = m.skat || [];
   if (m.type === "play") {
+    S.bid = m.bid;
     S.trick = m.trick.cards; S.trickLeader = m.trick.leader;
     const last = m.tricks[m.tricks.length - 1];
     if (last) { S.lastTrick = last.cards; S.lastLeader = last.leader; }
@@ -467,11 +473,12 @@ function onEvent(m) {
   let pause = 0;
   switch (m.event) {
     case "bid":
-      addLog(m.bid === null ? t("passes")(name(m.bidder)) : t("bids")(name(m.bidder), m.bid));
+      if (m.bid !== null) S.bid = m.bid;
+      addLog(m.bid === null ? say("passes", m.bidder) : say("bids", m.bidder, m.bid));
       pause = m.bidder === S.seat ? 0 : 500;
       break;
     case "hold":
-      addLog(m.hold ? t("holds")(name(m.listener), "") : t("passes")(name(m.listener)));
+      addLog(say(m.hold ? "holds" : "passes", m.listener));
       pause = m.listener === S.seat ? 0 : 500;
       break;
     case "passed_in":
@@ -479,7 +486,7 @@ function onEvent(m) {
       break;
     case "declared":
       S.declarer = m.declarer; S.game = m.game; S.open = m.open;
-      addLog(t("declared")(name(m.declarer), gameLabel(m.game)));
+      addLog(say("declared", m.declarer, gameLabel(m.game)));
       pause = 600;
       break;
     case "played": {
@@ -504,8 +511,8 @@ function onEnd(m) {
   S.pending = null;
   const r = m.result;
   if (r) {
-    const f = r.won ? t("won") : t("lost");
-    addLog(f(name(r.declarer), gameLabel(r.game), r.declarer_points, r.score) + (r.overbid ? t("overbid") : ""), "result");
+    addLog(say(r.won ? "won" : "lost", r.declarer, gameLabel(r.game), r.declarer_points, r.score) +
+      (r.overbid ? t("overbid") : ""), "result");
   }
   const points = {};
   (m.points || [0, 0, 0]).forEach((p, seat) => {
