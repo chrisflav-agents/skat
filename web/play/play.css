@@ -1,0 +1,105 @@
+:root {
+  --bg: #f6f4ee;
+  --fg: #1d1d1d;
+  --felt: #2f6b45;
+  --card: #fffdf8;
+  --red: #b3141b;
+  --black: #1d1d1d;
+  --accent: #0b57d0;
+  --muted: #5b5b5b;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--fg);
+  background: var(--bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161a17;
+    --fg: #ecece6;
+    --felt: #1f4a30;
+    --card: #fbfaf5;
+    --accent: #8ab4f8;
+    --muted: #b3b3ad;
+  }
+}
+
+body { margin: 0 auto; max-width: 64rem; padding: 0 1rem 2rem; line-height: 1.4; }
+
+header { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+header h1 { margin: 0.5rem 0; font-size: 1.6rem; }
+#status { flex: 1; margin: 0; color: var(--muted); }
+.tools { display: flex; gap: 0.5rem; }
+
+h2 { font-size: 1.1rem; margin: 1rem 0 0.5rem; }
+
+button {
+  font: inherit;
+  padding: 0.4rem 0.8rem;
+  border: 1px solid var(--muted);
+  border-radius: 0.4rem;
+  background: var(--card);
+  color: var(--black);
+  cursor: pointer;
+}
+button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+button:disabled { cursor: default; opacity: 0.45; }
+button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+#error {
+  background: #fde7e9;
+  color: #6b0d12;
+  border: 1px solid #b3141b;
+  border-radius: 0.4rem;
+  padding: 0.5rem 0.8rem;
+}
+
+#table {
+  background: var(--felt);
+  color: #f4f4ef;
+  border-radius: 0.8rem;
+  padding: 0.5rem 1rem 1rem;
+}
+#table h2 { color: #f4f4ef; }
+#game { font-weight: 600; min-height: 1.4em; margin: 0; }
+#seats { list-style: none; padding: 0; display: flex; gap: 1rem; flex-wrap: wrap; }
+#seats li { background: rgb(0 0 0 / 25%); border-radius: 0.4rem; padding: 0.3rem 0.7rem; }
+#seats li.me { outline: 2px solid #f4f4ef; }
+#seats li.to-move { background: rgb(255 255 255 / 25%); }
+.tricks { display: flex; gap: 2rem; flex-wrap: wrap; }
+figure { margin: 0.5rem 0; }
+figcaption { font-size: 0.9rem; margin-bottom: 0.3rem; }
+
+.cards { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 0.35rem; min-height: 3.4rem; }
+.card {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.6rem;
+  height: 3.4rem;
+  padding: 0 0.2rem;
+  background: var(--card);
+  border: 1px solid #888;
+  border-radius: 0.35rem;
+  font-size: 1.15rem;
+  font-weight: 600;
+  color: var(--black);
+}
+.card.red { color: var(--red); }
+.card .who { font-size: 0.65rem; font-weight: 400; color: var(--muted); }
+button.card:not(:disabled):hover { transform: translateY(-3px); }
+button.card.selected { outline: 3px solid var(--accent); transform: translateY(-6px); }
+.card.from-skat { border: 2px dashed var(--accent); }
+.card.winner { box-shadow: 0 0 0 3px gold; }
+
+#prompt { min-height: 2.6rem; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-bottom: 0.6rem; }
+#prompt p { margin: 0; flex-basis: 100%; font-weight: 600; }
+
+#log { max-height: 14rem; overflow-y: auto; padding-left: 1.5rem; font-size: 0.95rem; }
+#log li.notice { color: var(--red); }
+#log li.result { font-weight: 600; }
+
+table { border-collapse: collapse; }
+th, td { border: 1px solid var(--muted); padding: 0.25rem 0.6rem; text-align: right; }
+th:first-child, td:first-child { text-align: left; }
+tfoot td { font-weight: 700; }

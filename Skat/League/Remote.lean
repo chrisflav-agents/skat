@@ -30,21 +30,37 @@ def Tally.new : IO Tally := do
   return { invalid := ← IO.mkRef #[], delegated := ← IO.mkRef 0 }
 
 /--
-A seat at table `table` played by the submission behind `c`; `seed` is passed on in `start`
-(the house agent of the seat is usually made with the same seed). `onEnd` runs once the
-table has ended.
+Where the messages of a seat go: a submission's process (`Client.link`) or another
+player of protocol v1, such as the browser of `skat-league play`. `request` also gets
+the check the answer must pass (a player that can try again, like a person, may be
+asked again until it passes; a process is not).
 -/
-def remoteAgent (c : Client) (hello : Hello) (tally : Tally) (table : String) (seed : Nat)
-    (house : Agent) (bidding play : Bool) (onEnd : IO Unit := pure ()) : IO Agent := do
+structure Link where
+  request : String → List (String × Json) → (Json → Bool) → IO (Except String Json)
+  notify : Json → IO Unit
+
+def Client.link (c : Client) : Link :=
+  { request := fun ty fields _ => c.request ty fields, notify := c.notify }
+
+/--
+A seat at table `table` played through `c`; `seed` is passed on in `start`
+(the house agent of the seat is usually made with the same seed). `onEnd` runs once the
+table has ended; `onInvalid` gets the request type and the reason of every failed answer.
+-/
+def linkAgent (c : Link) (hello : Hello) (tally : Tally) (table : String) (seed : Nat)
+    (house : Agent) (bidding play : Bool) (onEnd : IO Unit := pure ())
+    (onInvalid : String → String → IO Unit := fun _ _ => pure ()) : IO Agent := do
   let seatRef ← IO.mkRef (0 : Seat)
   let ended ← IO.mkRef false
   let base (seat : Seat) : List (String × Json) :=
     [("table", Json.str table), ("seat", Lean.toJson seat.val)]
-  let invalid (what why : String) : IO Unit := tally.invalid.modify (·.push (what, why))
+  let invalid (what why : String) : IO Unit := do
+    tally.invalid.modify (·.push (what, why))
+    onInvalid what why
   /- Ask; `parse` validates the answer. -/
   let ask {α : Type} (ty : String) (seat : Seat) (fields : List (String × Json))
       (parse : Json → Option α) (fallback : IO α) : IO α := do
-    match ← c.request ty (base seat ++ fields) with
+    match ← c.request ty (base seat ++ fields) (fun j => (parse j).isSome) with
     | .error e =>
       invalid ty e
       fallback
@@ -117,6 +133,12 @@ def remoteAgent (c : Client) (hello : Hello) (tally : Tally) (table : String) (s
       house.finish r
   }
 
+/-- `linkAgent` for the submission behind `c`. -/
+def remoteAgent (c : Client) (hello : Hello) (tally : Tally) (table : String) (seed : Nat)
+    (house : Agent) (bidding play : Bool) (onEnd : IO Unit := pure ())
+    (onInvalid : String → String → IO Unit := fun _ _ => pure ()) : IO Agent :=
+  linkAgent c.link hello tally table seed house bidding play onEnd onInvalid
+
 /-- How to start fresh processes of a submission. -/
 structure Submission where
   cmd : Command
@@ -142,10 +164,11 @@ exited by itself after `bye`. If it fails to start, every decision falls back
 to the house agent (and counts as invalid).
 -/
 def seatAgent (s : Submission) (hello : Hello) (tally : Tally) (seed : Nat) (house : Agent)
-    (bidding play : Bool) (exited : Bool → IO Unit := fun _ => pure ()) : IO Agent := do
+    (bidding play : Bool) (exited : Bool → IO Unit := fun _ => pure ())
+    (onInvalid : String → String → IO Unit := fun _ _ => pure ()) : IO Agent := do
   let table ← randomId
   let (c, _) ← Client.start table s.cmd s.limits s.stats
   s.clients.modify (·.push c)
-  remoteAgent c hello tally table seed house bidding play (onEnd := do exited (← c.close))
+  remoteAgent c hello tally table seed house bidding play (onEnd := do exited (← c.close)) onInvalid
 
 end Skat.League

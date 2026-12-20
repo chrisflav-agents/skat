@@ -61,6 +61,14 @@ jobs:
             --path tests/assets/submission --json results.json --markdown results.md
           cat results.md >> "$GITHUB_STEP_SUMMARY"
 
+      # skat-league play: a scripted browser plays sessions against submissions
+      # through the HTTP transport (the tests of `lake test` cover the rest);
+      # the page's script at least parses.
+      - name: Playing in the browser
+        run: |
+          node --check web/play/play.js
+          tests/play/test.sh
+
       # The website, from the results of the smoke run.
       - name: Leaderboard site
         run: |

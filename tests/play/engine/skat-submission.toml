@@ -1,0 +1,9 @@
+# A test engine in sh for skat-league play: passes and plays the first legal card
+# (engine.sh also has the modes hang and crash, for the tests of Test.lean).
+name = "test-first-legal"
+author = "Christian Merten"
+language = "sh"
+protocol = 1
+capabilities = ["bidding", "play"]
+games = ["suit", "grand", "null"]
+run = "sh engine.sh first-legal"

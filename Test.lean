@@ -5,6 +5,7 @@ import Skat.League.Site
 import Skat.League.Tournament
 import Skat.League.Assets
 import Skat.League.Sandbox
+import Skat.League.Play
 
 open Skat Skat.Solver
 
@@ -1151,6 +1152,237 @@ def testShards : TestM Unit := do
     | .error _ => false) (strip differ)
 end Shards
 
+
+section Play
+
+open Skat.League Skat.League.Play Skat.Http Skat.Protocol
+open Lean (Json)
+
+def playLimits : Limits := { requestMs := 500, helloMs := 5000, graceMs := 100, stderr := false }
+
+/-- The test engine of `tests/play/engine` in a mode: `first-legal`, `hang` or `crash`. -/
+def shEngine (mode : String) : IO Engine := do
+  let cmd : Command := { run := s!"sh engine.sh {mode}", dir := "tests/play/engine" }
+  let stats ← Stats.new
+  let (c, hello) ← Client.start "main" cmd playLimits stats
+  let _ ← c.close
+  match hello with
+  | .ok h => return .submission s!"test-{mode}" (← Submission.new cmd playLimits stats) h
+  | .error e => throw (IO.userError s!"test engine {mode}: {e}")
+
+def playCfg (mode : String) (deals : Nat) : Play.Config :=
+  { mode, deals, seed := 7, lingerMs := 300, verbose := false, games := #["suit", "grand", "null"] }
+
+def hostHeaders (s : Session) : Array (String × String) := #[("Host", s!"127.0.0.1:{s.server.port}")]
+
+def postJson (s : Session) (path : String) (j : Json) : IO Response :=
+  Http.request s.server.port "POST" s!"{path}?token={s.token}"
+    (hostHeaders s ++ #[("Content-Type", "application/json"), ("Origin", s!"http://127.0.0.1:{s.server.port}")])
+    j.compress.toUTF8
+
+/-- What the scripted browser saw. -/
+structure Browsed where
+  msgs : Array Json := #[]
+  ends : Nat := 0
+  bye : Bool := false
+  /-- Statuses of the answers it got wrong on purpose. -/
+  refused : Array Nat := #[]
+  /-- Ids of the requests in a stream opened afresh after an answer, and that answer's id. -/
+  fresh : Option (Array Nat × Nat) := none
+  reconnects : Nat := 0
+  errors : Array String := #[]
+
+/-- The scripted browser's answer: it bids and holds in odd deals, picks the first option. -/
+def browserAnswer (j : Json) (deal : Nat) : Json := Id.run do
+  let id := Lean.toJson ((nat? j "id").getD 0)
+  let firstOf (k : String) : Json := match field? j k with
+    | some (.arr xs) => xs[0]?.getD .null
+    | _ => .null
+  let fields : List (String × Json) := match (str? j "type").getD "" with
+    | "hello" => [("protocol", Lean.toJson (1 : Nat)), ("name", "scripted browser"),
+        ("capabilities", Lean.toJson #["bidding", "play"]), ("games", Lean.toJson #["suit", "grand", "null"])]
+    | "bid" => [("bid", if deal % 2 == 1 then firstOf "values" else .null)]
+    | "hold" => [("hold", Lean.toJson (deal % 2 == 1))]
+    | "hand_game" => [("hand_game", Lean.toJson false)]
+    | "discard" => match field? j "hand" with
+      | some (.arr xs) => [("discard", Json.arr (xs.extract 0 2))]
+      | _ => []
+    | "declare" => [("game", firstOf "games")]
+    | "play" => [("card", firstOf "legal")]
+    | ty => [("error", Json.str s!"unknown request {ty}")]
+  return Json.mkObj (("id", id) :: fields)
+
+/--
+Play a session as a browser would: read the event stream, answer every request
+by `POST /answer`. With `reconnect` the stream is dropped after the first `start`
+and opened again with `Last-Event-ID`; with `wrongFirst` the first card is first
+answered with an illegal card and a wrong id; `quitAfter` deals it quits.
+-/
+partial def browse (s : Session) (reconnect wrongFirst : Bool := false) (quitAfter : Option Nat := none) :
+    IO Browsed := do
+  let out ← IO.mkRef ({} : Browsed)
+  let deal ← IO.mkRef 0
+  let wrong ← IO.mkRef wrongFirst
+  let quitSent ← IO.mkRef false
+  let rec session (last : Option String) (tries : Nat) : IO Unit := do
+    if tries > 20 then
+      out.modify fun b => { b with errors := b.errors.push "too many reconnects" }
+      return
+    let hs := hostHeaders s ++ (match last with | some l => #[("Last-Event-ID", l)] | none => #[])
+    let st ← Http.openRequest s.server.port "GET" s!"/events?token={s.token}" hs
+    if st.status != 200 then
+      out.modify fun b => { b with errors := b.errors.push s!"events: {st.status}" }
+      return
+    let rec lines (last : Option String) : IO (Option String × Bool) := do
+      let some line ← st.line 30000 | return (last, false)
+      if line.startsWith "id: " then return ← lines (some (line.drop 4).toString)
+      if !line.startsWith "data: " then return ← lines last
+      let .ok j := Json.parse (line.drop 6).toString | return ← lines last
+      out.modify fun b => { b with msgs := b.msgs.push j }
+      match str? j "type" with
+      | some "bye" =>
+        out.modify fun b => { b with bye := true }
+        return (last, true)
+      | some "start" =>
+        deal.set ((nat? j "deal").getD 0)
+        if reconnect && (← out.get).reconnects == 0 then
+          out.modify fun b => { b with reconnects := b.reconnects + 1 }
+          return (last, false)
+      | some "end" =>
+        out.modify fun b => { b with ends := b.ends + 1 }
+        if let some n := quitAfter then
+          if (← out.get).ends ≥ n && !(← quitSent.get) then
+            quitSent.set true
+            let r ← postJson s "/quit" (Json.mkObj [])
+            if r.status != 204 then out.modify fun b => { b with errors := b.errors.push s!"quit: {r.status}" }
+      | _ => pure ()
+      if let some id := nat? j "id" then
+        if str? j "type" == some "play" && (← wrong.get) then
+          wrong.set false
+          let bad ← postJson s "/answer" (Json.mkObj [("id", Lean.toJson id), ("card", "XX")])
+          let stale ← postJson s "/answer" (Json.mkObj [("id", Lean.toJson (id + 100)),
+            ("card", (browserAnswer j 0).getObjValD "card")])
+          out.modify fun b => { b with refused := b.refused ++ #[bad.status, stale.status] }
+        let r ← postJson s "/answer" (browserAnswer j (← deal.get))
+        -- a page loaded now gets the deal so far, without the requests answered already
+        if reconnect && str? j "type" == some "play" && (← out.get).fresh.isNone then
+          let st ← Http.openRequest s.server.port "GET" s!"/events?token={s.token}" (hostHeaders s)
+          let rec ids (acc : Array Nat) : IO (Array Nat) := do
+            let some line ← st.line 300 | return acc
+            match Json.parse (line.drop 6).toString with
+            | .ok m => ids (if line.startsWith "data: " then acc ++ (nat? m "id").toArray else acc)
+            | .error _ => ids acc
+          let got ← ids #[]
+          st.close
+          out.modify fun b => { b with fresh := some (got, id) }
+        -- 409: the session ended (a quit) before the answer
+        if r.status != 204 && r.status != 409 then
+          out.modify fun b => { b with errors := b.errors.push s!"answer {id}: {r.status} {r.text}" }
+      lines last
+    let (last', done) ← lines last
+    st.close
+    if !done then session last' (tries + 1)
+  session none 0
+  out.get
+
+/-- The checks of requests that must be refused, against a fresh session. -/
+def testPlaySecurity (s : Session) : TestM Unit := do
+  let port := s.server.port
+  let host := hostHeaders s
+  let get (target : String) (hs : Array (String × String)) : IO Response := Http.request port "GET" target hs
+  let ok ← get s!"/?token={s.token}" host
+  check "play: the page with the token" (ok.status == 200 && (ok.text.splitOn s!"play.js?token={s.token}").length == 2)
+  check "play: a content security policy" ((ok.header? "content-security-policy").any (·.startsWith "default-src 'none'"))
+  check "play: no referrer" (ok.header? "referrer-policy" == some "no-referrer")
+  check "play: the token in a header" ((← get "/play.js" (host.push ("X-Skat-Token", s.token))).status == 200)
+  check "play: localhost is this server too"
+    ((← get s!"/play.css?token={s.token}" #[("Host", s!"localhost:{port}")]).status == 200)
+  check "play: no token" ((← get "/" host).status == 403)
+  check "play: a wrong token" ((← get s!"/?token={s.token.drop 1}0" host).status == 403)
+  check "play: a token in a cookie is not one" ((← get "/" (host.push ("Cookie", s!"token={s.token}"))).status == 403)
+  check "play: a foreign Host (DNS rebinding)"
+    ((← get s!"/?token={s.token}" #[("Host", s!"evil.example:{port}")]).status == 421)
+  check "play: another port in Host" ((← get s!"/?token={s.token}" #[("Host", s!"127.0.0.1:{port + 1}")]).status == 421)
+  check "play: no Host" ((← get s!"/?token={s.token}" #[]).status == 421)
+  check "play: a foreign Origin"
+    ((← get s!"/events?token={s.token}" (host.push ("Origin", "http://evil.example"))).status == 403)
+  check "play: Origin null" ((← get s!"/?token={s.token}" (host.push ("Origin", "null"))).status == 403)
+  check "play: a cross-site fetch" ((← get s!"/?token={s.token}" (host.push ("Sec-Fetch-Site", "cross-site"))).status == 403)
+  let post (path ct : String) (hs : Array (String × String) := host) : IO Response :=
+    Http.request port "POST" s!"{path}?token={s.token}" (hs.push ("Content-Type", ct)) "{\"id\":0}".toUTF8
+  check "play: answers must be JSON" ((← post "/answer" "text/plain").status == 415)
+  check "play: a form cannot quit" ((← post "/quit" "application/x-www-form-urlencoded").status == 415)
+  check "play: a cross-origin answer"
+    ((← post "/answer" "application/json" (host.push ("Origin", "http://evil.example"))).status == 403)
+  check "play: an answer without a token"
+    ((← Http.request port "POST" "/answer" (host.push ("Content-Type", "application/json")) "{\"id\":0}".toUTF8).status == 403)
+  check "play: GET of the answer endpoint" ((← get s!"/answer?token={s.token}" host).status == 405)
+  check "play: no other paths" ((← get s!"/etc/passwd?token={s.token}" host).status == 404)
+  check "play: nothing to answer yet" ((← post "/answer" "application/json").status == 409)
+  let big ← Http.request port "POST" s!"/answer?token={s.token}" (host.push ("Content-Type", "application/json"))
+    (ByteArray.mk (Array.replicate (70 * 1024) 32))
+  check "play: a body too large" (big.status == 413)
+
+def testPlay : TestM Unit := do
+  -- whole deals with an auction against the house agent and an engine process, through HTTP
+  let s ← Play.create (playCfg "full" 3) #[.builtin "house agent" AI.houseAgent, ← shEngine "first-legal"]
+  check "play: the URL" (s.url == s!"http://127.0.0.1:{s.server.port}/?token={s.token}" && s.token.length == 64)
+  testPlaySecurity s
+  let run ← IO.asTask (prio := .dedicated) s.run
+  let b ← browse s (reconnect := true) (wrongFirst := true)
+  let summary ← IO.ofExcept (← IO.wait run)
+  check "play: three whole deals" (b.ends == 3 && b.bye && summary.deals == 3 && b.errors.isEmpty)
+    s!"{b.ends} {b.bye} {summary.deals} {b.errors}"
+  check "play: the handshake goes to the page" ((b.msgs[0]?.bind (str? · "type")) == some "hello")
+  check "play: reconnected with Last-Event-ID" (b.reconnects == 1 &&
+    (b.msgs.filter (str? · "type" == some "start")).size == 3)
+  check "play: a new page does not get answered requests again"
+    (b.fresh.any fun (ids, answered) => ids.all (· > answered)) s!"{repr b.fresh}"
+  check "play: an illegal card and a stale id are refused" (b.refused == #[400, 409]) s!"{b.refused}"
+  let ends := b.msgs.filter (str? · "type" == some "end")
+  check "play: every end has the points of every seat"
+    (ends.all fun j => match field? j "points" with | some (.arr xs) => xs.size == 3 | _ => false)
+  let starts := b.msgs.filter (str? · "type" == some "start")
+  check "play: your seat moves on" (starts.map (nat? · "seat") == #[some 0, some 1, some 2])
+  check "play: the names of the players"
+    (starts.all fun j => field? j "players" |>.any fun p => p.compress.startsWith "[" && (p.compress.splitOn "\"you\"").length == 2)
+  let total := summary.records.foldl (fun acc r => acc + r.tournamentPoints.foldl (· + ·) 0) 0
+  check "play: the scores add up" (summary.points.foldl (· + ·) 0 == total)
+  let requests := b.msgs.filter fun j => (nat? j "id").isSome && str? j "type" != some "hello"
+  check "play: requests carry the protocol's fields" (requests.all fun j =>
+    (str? j "table").isSome && (nat? j "seat").isSome && (field? j "hand").isSome)
+  check "play: the legal cards come from the server" (requests.all fun j =>
+    str? j "type" != some "play" || (field? j "legal").isSome)
+  check "play: the server stopped"
+    ((← (try (do let _ ← Http.request s.server.port "GET" "/" (hostHeaders s) (ms := 1000); pure false)
+      catch _ => pure true)))
+  -- the play league's games against engines that hang and crash: the house agent answers
+  let s ← Play.create { playCfg "play" 2 with seed := 11 } #[← shEngine "hang", ← shEngine "crash"]
+  let run ← IO.asTask (prio := .dedicated) s.run
+  let b ← browse s
+  let summary ← IO.ofExcept (← IO.wait run)
+  check "play: failing engines do not hold up the table" (b.ends == 2 && b.bye && b.errors.isEmpty)
+    s!"{b.ends} {b.errors}"
+  check "play: their answers are the house agent's" (summary.invalid > 0)
+  check "play: and the page is told" (b.msgs.any (str? · "type" == some "notice"))
+  check "play: only card play in the play league" (b.msgs.all fun j =>
+    !#["bid", "hold", "hand_game", "discard", "declare"].contains ((str? j "type").getD "") || (nat? j "id").isNone)
+  -- quitting an endless session
+  let s ← Play.create (playCfg "full" 0) #[.builtin "house agent" AI.houseAgent, .builtin "house agent" AI.houseAgent]
+  let run ← IO.asTask (prio := .dedicated) s.run
+  let b ← browse s (quitAfter := some 1)
+  let summary ← IO.ofExcept (← IO.wait run)
+  check "play: quit ends the session" (b.bye && summary.deals ≥ 1 && summary.deals ≤ 2 && b.errors.isEmpty)
+    s!"{summary.deals} {b.errors}"
+  let solver : Hello := { protocol := 1, name := "solver", capabilities := #["solve"], games := #["suit"]
+                          patterns := #[] }
+  let sub ← Submission.new { run := "true", dir := "." } playLimits (← Stats.new)
+  check "play: engines are refused that cannot play"
+    (match Engine.check (.submission "solver" sub solver) "full" with
+      | .error _ => true | .ok _ => false)
+
+end Play
+
 def main : IO UInt32 := do
   let ((), t) ← (do
     testRules
@@ -1171,6 +1403,7 @@ def main : IO UInt32 := do
     testSandbox
     testSite
     testRatings
-    testShards).run {}
+    testShards
+    testPlay).run {}
   IO.println s!"{t.passed} passed, {t.failed} failed"
   return if t.failed == 0 then 0 else 1
