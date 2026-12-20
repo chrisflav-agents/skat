@@ -1,0 +1,3 @@
+# syntax=example.invalid/no-such-frontend:1
+FROM scratch
+COPY Dockerfile.comment /
