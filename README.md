@@ -20,17 +20,47 @@ lake test         # skat-test
 | `skat-test` | the test suite: rules, scoring, the solver against brute force, sampling, games, the protocol |
 | `skat-bench` | solver benchmark; the checksum must not change when the solver is optimized |
 | `skat-eval` | replay and evaluation against ISS game records, export of training data (`scripts/train.py`) |
-| `skat-league` | the harness of the engine leaderboard: leagues, conformance, tournaments and their ratings |
+| `skat-league` | the harness of the engine leaderboard: leagues, conformance, tournaments and their ratings; play against engines in the browser (`play`) |
 | `skat-site` | the leaderboard website, generated from the harness's results |
 | `reference-solver`, `skat-house` | the leaderboard entries of this repository (`examples/`) |
 
 The library lives in `Skat/`: cards and rules (`Card`, `Rules`, `Contract`, `State`), the engine
 (`Engine`, `Agent`, `Knowledge`), the open-hand solver (`Solver`), duplicate matches (`Arena`), the
 AIs (`AI/`: heuristics, PIMC, inference, bidding, value networks), ISS records (`Iss`), the web
-table (`Web`), and the leaderboard protocol (`Protocol`), SDK (`Sdk`) and harness (`League/`).
+table (`Web`), the leaderboard protocol (`Protocol`), SDK (`Sdk`) and harness (`League/`, with
+`League/Play` for playing in the browser over the small HTTP server of `Http`).
 
 The Haskell implementation this project started from was removed in favour of the Lean one; it
 can be found in the history up to commit `cf8c2bb`.
+
+## Play locally
+
+Play against any two engines of the leaderboard (or the house agent) on your own machine, in the
+browser:
+
+```sh
+lake build skat-league
+.lake/build/bin/skat-league play                      # you against two house agents
+.lake/build/bin/skat-league play --engine faustregel --engine builtin:house
+.lake/build/bin/skat-league play --path examples/house --path examples/random-python
+.lake/build/bin/skat-league play --mode play --games suit,grand   # card play only, as in the play league
+```
+
+Run it in the root of the repository. It starts the engines, prints a URL such as
+`http://127.0.0.1:41637/?token=4c1f...` and opens it (unless `--no-open`). An engine is a registry
+name from `submissions.toml` (fetched at its pinned commit, with its assets, and run in a container
+as for `skat-league run`; add `--sandbox none` to run it as a local process), `path:DIR` or
+`--path DIR` for a submission directory (a local process unless `--sandbox docker`), or
+`builtin:house`. Engines run exactly as in the leagues: a fresh process for every seat of every
+deal, with time limits, and the house agent's answer whenever one fails. The Lean engine of this
+repository deals, referees and scores; your seat moves on by one every deal. `--deals N` ends the
+session after `N` deals, else **Quit** on the page does. The scores are Seeger-Fabian points.
+
+The page (`web/play/`, plain HTML, CSS and JavaScript, in English and German) is just another
+player of the protocol: the server forwards your seat's messages to it and its answers back, so
+other front ends can be written against [docs/play.md](docs/play.md). The server listens on
+`127.0.0.1` only and refuses every request without the random token of the run or with a foreign
+`Host` or `Origin`; engines are fixed on the command line.
 
 ## Skat engine leaderboard
 
@@ -248,7 +278,8 @@ site shows them on its league pages.
   generator on `tests/site/runs` and `tests/site/tournaments`, the ratings and the merging of
   tournament shards, the fetch of the published history, the download of assets
   against a local HTTPS stand-in for GitHub (`tests/assets/test.sh`), the pull request comment (`tests/pr-comment`) and the container path of the harness against the mock
-  `tests/mock-docker/docker`), conformance and a smoke run of the examples, a check that a tournament in three shards
+  `tests/mock-docker/docker`, and sessions of `skat-league play` with a scripted browser, in
+  `lake test` and in `tests/play/test.sh`), conformance and a smoke run of the examples, a check that a tournament in three shards
   merges to the same results as in one piece, and a job with real
   Docker that runs the examples, `tests/sandbox-probe` and `tests/memory-hog` in the sandbox.
 - **`leaderboard.yml`** (weekly, every push to `master` that changes more than documentation,

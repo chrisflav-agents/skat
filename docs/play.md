@@ -44,18 +44,24 @@ and opens it in the browser (unless `--no-open`). Options:
 | `--engine SPEC` | an engine (repeatable, at most two): a registry name from `submissions.toml`, `path:DIR` for a submission directory, or `builtin:house` for the house agent. Missing engines are house agents. |
 | `--path DIR` | the same as `--engine path:DIR` |
 | `--mode full` | full deals: auction, skat, declaration, card play (the default) |
-| `--mode play` | as in the play league: the harness fixes declarer and game (`--games`, default `suit`), you only play cards |
+| `--mode play` | as in the play league: the harness fixes declarer and game (of the patterns of `--games` in turn, default `suit,grand,null`), you only play cards |
 | `--deals N` | end the session after `N` deals (default: play until you quit) |
 | `--seed N` | the deals of the session (default: random) |
 | `--port N` | the port (default: any free port) |
 | `--no-open` | do not open the browser |
+| `--web DIR` | serve the page from `DIR` (`index.html`, `play.js`, `play.css`; default `web/play`) |
 | `--human-timeout S` | let the house agent answer for you after `S` seconds without an answer (default: wait forever) |
 | `--timeout MS`, `--hello-timeout MS`, `--sandbox`, `--docker`, `--memory-mb`, ... | as for `skat-league run` |
 
-Registry entries are fetched at their pinned commits and their assets
-downloaded exactly as for `skat-league run` (and, as there, they run in
-containers by default; `--path` directories run as local processes unless
-`--sandbox docker`). Your seat moves on by one seat every deal.
+Run it in the root of the repository (the registry and the page are found
+from there). Registry entries are fetched at their pinned commits and their
+assets downloaded exactly as for `skat-league run`, and, as there, they run in
+containers unless `--sandbox none`; `--path` directories run as local
+processes unless `--sandbox docker`. An engine without the `play` and
+`bidding` capabilities is refused; one without `bidding` leaves its auction to
+the house agent, one without `play` its cards, and one that does not support
+a game type its cards in that game, as in the leagues. Your seat moves on by
+one every deal.
 
 ## Security
 
@@ -79,6 +85,10 @@ The server is meant for one browser tab on the same machine:
   `Content-Security-Policy` that only allows the page's own script and style.
 - Request heads are limited to 16 KiB, bodies to 64 KiB, connections to 32 at
   a time.
+- The token is in the URL, so it appears in the history of the browser and,
+  briefly, in the command line of the program that opens the browser; anyone
+  who can read those on your machine could join your seat. It is new every
+  run and dies with the server.
 
 ## Endpoints
 
