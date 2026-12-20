@@ -1,0 +1,14 @@
+# A submission with an asset (tests/assets/model.bin, a file of this repository;
+# tests/assets/test.sh serves it as a GitHub release download): its program
+# refuses to start unless the file is in place with the pinned SHA-256.
+name = "asset-submission"
+author = "Christian Merten"
+language = "Python 3"
+protocol = 1
+capabilities = ["play"]
+games = ["suit"]
+run = "python3 -I main.py"
+code = ["main.py"]
+assets = [
+  { path = "weights/model.bin", url = "tests/assets/model.bin", sha256 = "573ec83c6cdf91f4a8a21d50ab5b8a24e2528f69648c86ab65c780cdb47c06ba", size = 4601 },
+]

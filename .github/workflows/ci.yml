@@ -58,7 +58,7 @@ jobs:
         run: |
           .lake/build/bin/skat-league run --no-build --positions 3 --deals 1 \
             --path examples/reference-solver --path examples/house --path examples/random-python \
-            --json results.json --markdown results.md
+            --path tests/assets/submission --json results.json --markdown results.md
           cat results.md >> "$GITHUB_STEP_SUMMARY"
 
       # The website, from the results of the smoke run.
@@ -73,6 +73,14 @@ jobs:
       # local web server.
       - name: Fetching the published history
         run: tests/fetch-runs/test.sh
+
+      # Assets: release downloads with the real curl against a local HTTPS
+      # server standing in for GitHub (redirects, caps, hashes, the cache), and
+      # the conformance of a submission whose program needs its asset.
+      - name: Assets of submissions
+        run: |
+          tests/assets/test.sh
+          .lake/build/bin/skat-league conformance --path tests/assets/submission
 
       # The comment on submission pull requests, from the jq program of
       # submission-pr-comment.yml.
@@ -90,7 +98,7 @@ jobs:
       - name: Conformance through a mock docker
         run: |
           export MOCK_DOCKER_STATE="$RUNNER_TEMP/mock-docker"
-          for d in examples/*/; do
+          for d in examples/*/ tests/assets/submission; do
             .lake/build/bin/skat-league conformance --quiet --sandbox docker \
               --docker tests/mock-docker/docker --path "$d"
           done
@@ -129,6 +137,10 @@ jobs:
             .lake/build/bin/skat-league conformance --sandbox docker --path "$d"
             echo "::endgroup::"
           done
+
+      # the image checks the asset after the build, the program reads it as nobody
+      - name: A submission with an asset in a container
+        run: .lake/build/bin/skat-league conformance --sandbox docker --path tests/assets/submission
 
       - name: The probe finds the isolation in place
         run: .lake/build/bin/skat-league conformance --sandbox docker --path tests/sandbox-probe

@@ -52,7 +52,9 @@ jobs:
 
       # The results replace results.json, numbers and pass/fail only; the
       # comment is written from it by the trusted workflow, never from text of
-      # this run.
+      # this run. The harness downloads the assets of each entry (GitHub
+      # release files, pinned by SHA-256) before its sandboxed build, here in
+      # this job without any token, exactly as the leaderboard does.
       - name: Conformance and leagues of the changed entries
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
