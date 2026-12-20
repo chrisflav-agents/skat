@@ -33,8 +33,10 @@ The harness's base images are pinned by digest and the elan binary the Lean
 image installs is checked against its SHA-256; the digests of the images are
 recorded with the results. An image is refused if it declares a `VOLUME`
 (Docker would mount a writable anonymous volume there despite `--read-only`),
-and a Dockerfile is refused if it picks its own BuildKit frontend with a
-`syntax` directive (the frontend is an image that runs during the build).
+and a Dockerfile is refused if it tries to pick its own BuildKit frontend with
+a `syntax` directive (the frontend is an image that runs during the build).
+Every build passes a frontend pinned by digest (`BUILDKIT_SYNTAX`), which
+BuildKit follows before any directive.
 Containers are removed together with their anonymous volumes (`docker rm -f -v`).
 
 Any Docker-compatible command line works as `runtime` (e.g. `podman`); the tests
@@ -157,25 +159,42 @@ def imageTag (name : String) : String :=
   s!"skat-league/{safe}-{hex}"
 
 /--
-Does a Dockerfile choose its BuildKit frontend? BuildKit (`parser.DetectSyntax`)
-drops a byte order mark and a `#!` line, then accepts a `syntax` directive as a
-`#` comment, as a `//` comment, or as the key of a JSON object that is the whole
-file. Refused here: any line that is a `#` or `//` comment starting with
-`syntax =` (in any case, so a misplaced directive is refused as well), and any
-file whose first character is `{`. Byte order marks count as white space.
+The BuildKit frontend of every build, pinned by digest. It is passed as the build
+argument `BUILDKIT_SYNTAX`, which BuildKit's Dockerfile frontend follows before
+it looks at a `syntax` directive in the Dockerfile.
+-/
+def dockerfileFrontend : String :=
+  "docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183"
+
+/--
+White space as Go's `unicode.IsSpace` (which BuildKit uses) has it, together with
+the byte order mark and the zero-width characters U+180E and U+200B–U+200D.
+-/
+def isBlank (c : Char) : Bool :=
+  c.isWhitespace || c == '\x0B' || c == '\x0C' || c == '\u0085' || c == '\u00A0' ||
+  c == '\u1680' || c == '\u180E' || ('\u2000' ≤ c && c ≤ '\u200D') || c == '\u2028' ||
+  c == '\u2029' || c == '\u202F' || c == '\u205F' || c == '\u3000' || c == '\uFEFF'
+
+/--
+Does a Dockerfile try to choose its BuildKit frontend? BuildKit
+(`parser.DetectSyntax`) drops a byte order mark and a `#!` line, then accepts a
+`syntax` directive as a `#` comment, as a `//` comment, or as the key of a JSON
+object that is the whole file. The check is deliberately blunt: refused is every
+`#` or `//` comment line before the first instruction that contains `syntax` in
+any case, and a file whose first line that is neither blank nor a comment starts
+with `{`. White space is `isBlank`. The build passes `dockerfileFrontend` anyway,
+so a directive that got through would not be followed.
 -/
 def hasSyntaxDirective (dockerfile : String) : Bool :=
-  let blank (c : Char) := c.isWhitespace || c == '\uFEFF'
-  let trim (s : String) : String := ((s.dropWhile blank).dropEndWhile blank).toString
-  let isDirective (rest : String) :=
-    let rest := trim rest
-    rest.startsWith "syntax" && (trim (rest.drop 6).toString).startsWith "="
-  (trim dockerfile).startsWith "{" ||
-  (dockerfile.splitOn "\n").any (fun line =>
-    let l := (trim line).toLower
-    if l.startsWith "//" then isDirective (l.drop 2).toString
-    else if l.startsWith "#" then isDirective (l.drop 1).toString
-    else false)
+  let rec go : List String → Bool
+    | [] => false
+    | line :: rest =>
+      let l := (line.dropWhile isBlank).toString
+      if l.isEmpty then go rest
+      else if l.startsWith "#" || l.startsWith "//" then
+        (l.toLower.splitOn "syntax").length > 1 || go rest
+      else l.startsWith "{"
+  go (dockerfile.splitOn "\n")
 
 /-! ## Running -/
 
@@ -292,12 +311,13 @@ def buildContainer (cfg : SandboxConfig) (m : Manifest) (dir : System.FilePath) 
       throw (IO.userError s!"{p} leaves the submission directory")
   let context := dir / m.context
   let tag := imageTag name
+  let buildArgs := #["build", "-t", tag, "--build-arg", s!"BUILDKIT_SYNTAX={dockerfileFrontend}"]
   match m.dockerfile with
   | some f =>
     if hasSyntaxDirective (← IO.FS.readFile (dir / f)) then
       throw (IO.userError s!"{f}: a `syntax` directive (a BuildKit frontend of its own) is not allowed")
     if !build then return { config := cfg, image := tag, workdir := none }
-    runTimed cfg.runtime #["build", "-t", tag, "-f", (dir / f).toString, context.toString] none
+    runTimed cfg.runtime (buildArgs ++ #["-f", (dir / f).toString, context.toString]) none
       cfg.buildTimeoutS
     return { config := cfg, image := tag, workdir := none, imageId := ← checkImage cfg tag }
   | none =>
@@ -309,7 +329,7 @@ def buildContainer (cfg : SandboxConfig) (m : Manifest) (dir : System.FilePath) 
     let baseImage := (baseImages.find? (·.1 == base)).map (·.2.1)
     let ct : Container := { config := cfg, image := tag, workdir := some workdir, base := baseImage }
     if !build then return ct
-    runTimed cfg.runtime #["build", "-t", tag, "-f", "-", context.toString] none cfg.buildTimeoutS
+    runTimed cfg.runtime (buildArgs ++ #["-f", "-", context.toString]) none cfg.buildTimeoutS
       (stdin := file)
     return { ct with imageId := ← checkImage cfg tag }
 
