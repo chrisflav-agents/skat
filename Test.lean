@@ -847,6 +847,13 @@ def testRatings : TestM Unit := do
   let big := plan { maxShards := 2 } #["full"] #[] 40 (prev 40.0 20.0)
   check "plan: fewer deals to fit the shards" (natOf (Tournament.get big ["shards"]) == 2 &&
     dealsIn big < 64 && Tournament.get big ["capped"] == .bool true) big.compress
+  let shardsOf (p : Lean.Json) : Nat := natOf (Tournament.get p ["shards"])
+  let quick := plan {} #["full"] #[] 10 (prev 40.0 20.0)
+  let slow := plan { buildSeconds := 1200.0 } #["full"] #[] 10 (prev 40.0 20.0)
+  let slowPrev := (prev 40.0 20.0).setObjVal! "submissions"
+    (Lean.Json.arr #[Lean.Json.mkObj [("build_seconds", Lean.toJson (1200 : Nat))]])
+  check "plan: the builds take their part of a shard" (shardsOf quick == 1 && shardsOf slow == 3 &&
+    shardsOf (plan {} #["full"] #[] 10 slowPrev) == 3) s!"{quick.compress} {slow.compress}"
   -- histograms of answer times add up across shards
   let xs := #[120000, 250000, 250000, 3000000, 90000000]
   let h := Histogram.ofTimes xs

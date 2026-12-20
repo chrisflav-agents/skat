@@ -107,7 +107,9 @@ tournament, merge and plan:
   --min-se X         but never below X points per game (default 1)
   --min-deals N, --max-deals N   bounds of the deals per league (default 30, 2000)
   --deal-seconds X   seconds per deal of a pair without a previous tournament (default 30)
-  --shard-hours X    time budget of a shard (default 4)
+  --shard-hours X    time budget of a shard (default 4), less the builds and the open league
+  --build-seconds X  seconds to build a submission without a previous tournament (default 300)
+  --open-seconds X   seconds of the open league of a submission without a previous tournament (default 120)
   --max-shards N     most shards (default 32)"
 
 def splitList (s : String) : Array String :=
@@ -186,6 +188,8 @@ def parseOptions : List String → Options → Except String Options
       | "--max-deals" => do pure { o with planOpts.maxDeals := ← num }
       | "--deal-seconds" => do pure { o with planOpts.dealSeconds := ← flt }
       | "--shard-hours" => do pure { o with planOpts.shardHours := ← flt }
+      | "--build-seconds" => do pure { o with planOpts.buildSeconds := ← flt }
+      | "--open-seconds" => do pure { o with planOpts.openSeconds := ← flt }
       | "--max-shards" => do pure { o with planOpts.maxShards := max 1 (← num) }
       | _ => .error s!"unknown option {flag}"
     parseOptions rest o

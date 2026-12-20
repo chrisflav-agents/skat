@@ -545,7 +545,9 @@ def merge (shards : Array Json) : Except String Json := do
     ("config", Json.mkObj ((fieldsOf cfg) ++ [("shards", Lean.toJson n),
       ("deals", Lean.toJson (s.dealsOf "play"))])),
     ("submissions", Json.arr merged),
-    ("tournament", Json.mkObj [("boot", Lean.toJson s.boot), ("leagues", Json.mkObj leagues)])]
+    ("tournament", Json.mkObj [("boot", Lean.toJson s.boot), ("leagues", Json.mkObj leagues),
+      ("open_seconds", Lean.toJson (round2 ((outs.filter (·.job.league == "open")).foldl
+        (fun acc o => max acc o.seconds) 0.0)))])]
 
 /-! ## Planning -/
 
@@ -564,8 +566,12 @@ structure PlanOptions where
   dealSeconds : Float := 30.0
   /-- Deals played at the same time in a shard. -/
   parallel : Nat := 4
-  /-- Time budget of a shard. -/
+  /-- Time budget of a shard, of which the builds and the open league take their part first. -/
   shardHours : Float := 4.0
+  /-- Seconds to build and start a submission, without a previous tournament. -/
+  buildSeconds : Float := 300.0
+  /-- Seconds of the open league of a submission, without a previous tournament. -/
+  openSeconds : Float := 120.0
   maxShards : Nat := 32
   chunk : Nat := 10
 deriving Inhabited
@@ -610,7 +616,21 @@ def plan (o : PlanOptions) (leagues games : Array String) (entries : Nat) (previ
   let units (ds : Array (String × Nat)) : Nat := ds.foldl (fun acc (l, n) =>
     acc + pairsN * n * (if l == "play" then games.size else 1)) 0
   let secs := if perDeal.isEmpty then o.dealSeconds else perDeal.foldl max 0.0
-  let budget := o.shardHours * 3600.0 * (max 1 o.parallel).toFloat
+  -- every shard builds every submission and plays the open league one after the other first;
+  -- the slowest of the last tournament stands for all of them
+  let prevSubs := arrOf (get previous ["submissions"])
+  let slowest (k : String) (dflt : Float) : Float :=
+    let xs := prevSubs.filterMap fun x => match get x [k] with | .null => none | v => some (floatOf v)
+    if xs.isEmpty then dflt else xs.foldl max 0.0
+  let build := slowest "build_seconds" o.buildSeconds
+  let openSecs := if !leagues.contains "open" then 0.0 else
+    match get previous ["tournament", "open_seconds"] with
+    | .null => o.openSeconds
+    | v => floatOf v
+  let total := o.shardHours * 3600.0
+  let setup := entries.toFloat * (build + openSecs)
+  -- the matches keep at least a quarter of the time, however long the builds take
+  let budget := max (total / 4.0) (total - setup) * (max 1 o.parallel).toFloat
   let need := ((units deals).toFloat * secs / budget).ceil.toUInt64.toNat
   -- too much work for the shards: fewer deals everywhere, in proportion
   let mut capped := false
@@ -622,6 +642,7 @@ def plan (o : PlanOptions) (leagues games : Array String) (entries : Nat) (previ
   return Json.mkObj [("deals", Json.mkObj (deals.toList.map fun (l, n) => (l, Lean.toJson n))),
     ("shards", Lean.toJson shards), ("matrix", Lean.toJson ((List.range shards).toArray)),
     ("chunk", Lean.toJson o.chunk), ("deal_seconds", Lean.toJson (round2 secs)),
+    ("setup_seconds", Lean.toJson (round2 setup)),
     ("capped", Lean.toJson capped), ("basis", Json.mkObj basis)]
 
 end Skat.League.Tournament
