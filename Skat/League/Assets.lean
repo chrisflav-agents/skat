@@ -17,7 +17,8 @@ submission's control, the harness
   (`CACHE/assets/SHA256`), so an asset is downloaded once for all runs and
   submissions;
 * copies it to its `path` in the submission directory (read-only), refusing a
-  path that already exists in the checkout or leads through a symbolic link.
+  path that is in the repository (tracked by Git), already exists with other
+  content or leads through a symbolic link.
 
 The build context is the submission directory or a directory around it, so
 the files end up in the image; the harness's image checks after `build` that
@@ -170,10 +171,21 @@ def fetchAsset (cfg : AssetConfig) (root : System.FilePath) (isLocal : Bool) (a 
     throw e
 
 /--
+Is `path` tracked by Git in the work tree around `dir`? Outside of a work tree
+(or without `git`) nothing is.
+-/
+def trackedByGit (dir : System.FilePath) (path : String) : IO Bool := do
+  try
+    let args := #["-C", dir.toString, "ls-files", "--error-unmatch", "--", path]
+    let out ← IO.Process.output { cmd := "git", args, stdin := .null }
+    return out.exitCode == 0
+  catch _ => return false
+
+/--
 Put the assets of a submission in `dir` into place. A path that leads through
-a symbolic link is refused, and so is a path that exists already, unless it is
-a regular file with the right hash (an earlier run on the same checkout).
-Every failure names the asset.
+a symbolic link is refused, and so is a path that is tracked by Git or exists
+already, unless it is an untracked regular file with the right hash (an
+earlier run on the same checkout). Every failure names the asset.
 -/
 def placeAssets (cfg : AssetConfig) (root dir : System.FilePath) (isLocal : Bool) (m : Manifest) :
     IO (Array PlacedAsset) := do
@@ -185,6 +197,8 @@ def placeAssets (cfg : AssetConfig) (root dir : System.FilePath) (isLocal : Bool
   for a in m.assets do
     unless validAssetPath a.path && (← staysInside dir a.path) do
       fail a "the path leaves the submission directory or leads through a symbolic link"
+    if ← trackedByGit dir a.path then
+      fail a "is in the repository (assets must not be committed)"
     let dest := dir / a.path
     match ← (try some <$> dest.symlinkMetadata catch _ => pure none) with
     | none => todo := todo.push (a, true)

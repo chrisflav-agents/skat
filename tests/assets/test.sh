@@ -107,6 +107,13 @@ fails "assets over the total cap" "in total" "$(submission model.bin)" --assets-
 [ "$(wc -l < "$tmp/log")" = "$before" ] && echo "ok   no download with nothing left of the total cap" \
   || { echo "FAIL a download with nothing left of the total cap"; failed=1; }
 fails "a declared size of 0" "size must be positive" "$(submission model.bin "$sha" ", size = 0")"
+# an asset committed to the repository is refused even with the right hash
+d=$(submission model.bin)
+mkdir -p "$d/weights" && cp "$here/model.bin" "$d/weights/model.bin"
+git -C "$d" init -q && git -C "$d" add -f weights/model.bin
+if out=$(assets "$d" 2>&1); then echo "FAIL a committed asset: accepted"; failed=1
+elif printf '%s' "$out" | grep -qF "is in the repository"; then echo "ok   a committed asset"
+else echo "FAIL a committed asset: $out"; failed=1; fi
 if grep -q '^evil.example' "$tmp/log"; then echo "FAIL evil.example was contacted"; failed=1
 else echo "ok   evil.example was never contacted"; fi
 if ls "$tmp/cache/assets" | grep -qv "^$sha\$"; then
