@@ -8,8 +8,10 @@ frontend=$(grep -o 'docker/dockerfile:1@sha256:[0-9a-f]\{64\}' "$here/../../Skat
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 # did the build reach for the directive's frontend? (a parse error of the pinned
-# frontend may quote the line, so that line does not count)
-directive_used() { grep -i "example.invalid" "$log" | grep -qiv "unknown instruction"; }
+# frontend quotes the Dockerfile, so its excerpt and message do not count)
+directive_used() {
+  grep -i "example.invalid" "$log" | grep -v '^ *[0-9]* | ' | grep -qiv "unknown instruction"
+}
 
 # the check is meaningful: without the pinned frontend Docker follows the directive
 for f in comment json; do
