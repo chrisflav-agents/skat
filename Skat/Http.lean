@@ -12,7 +12,9 @@ of its own and carries one request (`Connection: close`); a handler may keep
 the connection open to stream a response (Server-Sent Events). Request heads
 are limited to `maxHead` bytes and must arrive within `headMs`; bodies need a
 `Content-Length` of at most `maxBody` bytes (no chunked uploads). At most
-`maxConns` connections are open at a time; more are closed at once.
+`maxConns` connections are open at a time; more get a 503 at once (from at
+most `maxConns` short tasks more; beyond that they are closed).
+A transient error of `accept` is retried; any other ends `Server.serve`.
 
 The client is for the tests: one request per connection, and a reader for an
 event stream.
@@ -110,7 +112,16 @@ def parseQuery (q : String) : Array (String × String) :=
     | k :: rest => (percentDecode k, percentDecode ("=".intercalate rest))
     | [] => ("", "")
 
-/-- Parse a request head (without the empty line). -/
+/--
+Headers a request may carry only once: a second `Host`, `Content-Length` or
+`Origin` would leave open which one counts.
+-/
+def uniqueHeaders : Array String := #["host", "content-length", "origin"]
+
+/--
+Parse a request head (without the empty line). A header line without a colon and
+a repeated header of `uniqueHeaders` are errors.
+-/
 def parseHead (head : String) : Except String Request := do
   let lines := head.splitOn "\r\n"
   let some first := lines.head? | throw "empty request"
@@ -124,10 +135,12 @@ def parseHead (head : String) : Except String Request := do
   let mut headers := #[]
   for line in lines.drop 1 do
     match line.splitOn ":" with
-    | name :: rest =>
-      if name.isEmpty || name.any (· == ' ') then throw "malformed header"
-      headers := headers.push (name.toLower, (":".intercalate rest).trimAscii.toString)
-    | [] => throw "malformed header"
+    | name :: rest@(_ :: _) =>
+      if name.isEmpty || name.any (fun c => c == ' ' || c == '\t') then throw "malformed header"
+      let name := name.toLower
+      if uniqueHeaders.contains name && headers.any (·.1 == name) then throw s!"duplicate header {name}"
+      headers := headers.push (name, (":".intercalate rest).trimAscii.toString)
+    | _ => throw "malformed header"
   return { method, path, query, headers }
 
 /-- Read from `s` until the head is complete, then the body of `Content-Length`. -/
@@ -197,6 +210,8 @@ structure Server where
   port : UInt16
   stopped : IO.Ref Bool
   conns : IO.Ref Nat
+  /-- Connections over the limit that are being answered with 503. -/
+  refusing : IO.Ref Nat
 
 /-- Listen on `127.0.0.1:port` (0: any free port). -/
 def Server.listen (port : UInt16 := 0) : IO Server := do
@@ -204,30 +219,94 @@ def Server.listen (port : UInt16 := 0) : IO Server := do
   sock.bind (loopback port)
   sock.listen 64
   let port := (← sock.getSockName).port
-  return { sock, port, stopped := ← IO.mkRef false, conns := ← IO.mkRef 0 }
+  return { sock, port, stopped := ← IO.mkRef false, conns := ← IO.mkRef 0, refusing := ← IO.mkRef 0 }
+
+/-- `ECONNABORTED` of the platform (libuv reports `UV_ECONNABORTED`, its negation). -/
+def econnaborted : UInt32 := if System.Platform.isOSX then 53 else 103
+
+/--
+Is an error of `accept` one that may go away by itself (an interrupted call, no
+file descriptors or memory left for the moment, a connection aborted before it
+was accepted)?
+-/
+def transientAcceptError (e : IO.Error) : Bool :=
+  let aborted (code : UInt32) := code == econnaborted || code == 0 - econnaborted
+  match e with
+  | .interrupted .. | .resourceExhausted .. => true
+  | .otherError code _ | .permissionDenied _ code _ => aborted code
+  | _ => false
+
+/--
+Close a connection after the response without losing it: shut down the sending
+side (the peer reads the response up to its end), then read and drop what the
+peer still sends until it closes, `ms` pass or `maxBytes` came. Closing a socket
+with unread data makes the kernel send a reset, which may discard the response
+at the peer before it is read.
+-/
+def lingerClose (s : Socket) (ms : Nat := 1000) (maxBytes : Nat := 256 * 1024) : IO Unit := do
+  let start ← IO.monoMsNow
+  try
+    let _ ← awaitFor ms s.shutdown
+    let mut n := 0
+    while n ≤ maxBytes do
+      let left := ms - min ms ((← IO.monoMsNow) - start)
+      if left == 0 then break
+      match ← awaitFor left (s.recv? 65536) with
+      | some (some chunk) => n := n + chunk.size
+      | _ => break
+  catch _ => pure ()
+  try s.close catch _ => pure ()
 
 /--
 Accept connections until `stop`; each in a task of its own. `handler` gets the
 request and the socket (closed after it returns); malformed requests are answered
-with their status here.
+with their status here. A connection over `maxConns` is refused with 503 without
+reading its request, in a task of its own that ends after `lingerClose`; while
+`maxConns` such tasks run, further connections are closed at once.
+
+A transient error of `accept` (see `transientAcceptError`) is logged with `log`
+and `accept` is tried again after `retryMs`; any other error ends the loop and
+is returned, so that the caller can end what depends on the server. The result
+is `none` after `stop`.
 -/
 partial def Server.serve (srv : Server) (cfg : ServerConfig)
-    (handler : Request → Socket → IO Unit) : IO Unit := do
+    (handler : Request → Socket → IO Unit) (log : String → IO Unit := IO.eprintln)
+    (retryMs : Nat := 100) : IO (Option IO.Error) := do
   repeat
-    if ← srv.stopped.get then break
-    let c ← try await srv.sock.accept catch _ => break
+    if ← srv.stopped.get then return none
+    let c ← match ← (await srv.sock.accept).toBaseIO with
+      | .ok c => pure c
+      | .error e =>
+        if ← srv.stopped.get then return none
+        if transientAcceptError e then
+          log s!"cannot accept a connection ({e}); trying again"
+          IO.sleep retryMs.toUInt32
+          continue
+        log s!"cannot accept connections any more: {e}"
+        return some e
     let n ← srv.conns.modifyGet fun n => (n + 1, n + 1)
+    if n > cfg.maxConns then
+      srv.conns.modify (· - 1)
+      let r ← srv.refusing.modifyGet fun r => (r + 1, r + 1)
+      if r > cfg.maxConns then
+        srv.refusing.modify (· - 1)
+        try c.close catch _ => pure ()
+        continue
+      let _ ← IO.asTask (prio := .dedicated) do
+        let _ ← (awaitFor 1000 (c.send #[(responseHead 503 #[] (some 20)).toUTF8 ++
+          "too many connections".toUTF8])).toBaseIO
+        lingerClose c
+        srv.refusing.modify (· - 1)
+      continue
     let _ ← IO.asTask (prio := .dedicated) do
       try
-        if n > cfg.maxConns then
-          let _ ← respond c 503 #[] "too many connections".toUTF8
-        else
-          match ← readRequest c cfg.maxHead cfg.maxBody cfg.headMs with
-          | .error (status, msg) => let _ ← respond c status #[("Content-Type", "text/plain")] msg.toUTF8
-          | .ok r => handler r c
+        match ← readRequest c cfg.maxHead cfg.maxBody cfg.headMs with
+        | .error (status, msg) => let _ ← respond c status #[("Content-Type", "text/plain")] msg.toUTF8
+        | .ok r => handler r c
       catch _ => pure ()
       try c.close catch _ => pure ()
       srv.conns.modify (· - 1)
+  return none
 
 def Server.stop (srv : Server) : IO Unit := do
   srv.stopped.set true

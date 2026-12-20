@@ -4,15 +4,24 @@
 #   first-legal  passes in the auction and plays the first legal card
 #   hang         never answers a request
 #   crash        exits at the first request
+#   linger       as first-legal, but ignores bye and the end of its input
+#   slow-start   as first-legal, but every handshake after the first (in the
+#                directory: the file `started`) never answers
 mode=${1:-first-legal}
 while IFS= read -r line; do
   id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   type=$(printf '%s\n' "$line" | sed -n 's/.*"type":"\([a-z_]*\)".*/\1/p')
   case "$type" in
     hello)
+      if [ "$mode" = slow-start ]; then
+        [ -e started ] && sleep 1000
+        touch started
+      fi
       printf '{"id":%s,"protocol":1,"name":"test-%s","capabilities":["bidding","play"],"games":["suit","grand","null"]}\n' "$id" "$mode"
       continue ;;
-    bye) exit 0 ;;
+    bye)
+      if [ "$mode" = linger ]; then sleep 1000; fi
+      exit 0 ;;
   esac
   # notifications have no id
   [ -z "$id" ] && continue
@@ -36,3 +45,4 @@ while IFS= read -r line; do
     *) printf '{"id":%s,"error":"unsupported request %s"}\n' "$id" "$type" ;;
   esac
 done
+if [ "$mode" = linger ]; then sleep 1000; fi

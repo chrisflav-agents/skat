@@ -147,15 +147,22 @@ structure Submission where
   stats : Stats
   /-- Every process started for a seat, to make sure all of them are stopped. -/
   clients : IO.Ref (Array Client)
+  /-- `abortAll` was called: processes started from now on are killed at once. -/
+  aborted : IO.Ref Bool
 
 def Submission.new (cmd : Command) (limits : Limits) (stats : Stats) : IO Submission := do
-  return { cmd, limits, stats, clients := ← IO.mkRef #[] }
+  return { cmd, limits, stats, clients := ← IO.mkRef #[], aborted := ← IO.mkRef false }
 
 /-- Stop every seat process that is still running. -/
 def Submission.closeAll (s : Submission) : IO Unit := do
   for c in ← s.clients.get do
     let _ ← c.close
   s.clients.set #[]
+
+/-- Kill every seat process at once (`Client.abort`), for a referee that is interrupted. -/
+def Submission.abortAll (s : Submission) : IO Unit := do
+  s.aborted.set true
+  for c in ← s.clients.get do c.abort
 
 /--
 A seat played by a fresh process of the submission, at a table with a random
@@ -167,8 +174,11 @@ def seatAgent (s : Submission) (hello : Hello) (tally : Tally) (seed : Nat) (hou
     (bidding play : Bool) (exited : Bool → IO Unit := fun _ => pure ())
     (onInvalid : String → String → IO Unit := fun _ _ => pure ()) : IO Agent := do
   let table ← randomId
-  let (c, _) ← Client.start table s.cmd s.limits s.stats
+  -- registered before the handshake, so that `abortAll` reaches a process that is starting
+  let c ← Client.new table s.cmd s.limits s.stats
   s.clients.modify (·.push c)
+  if ← s.aborted.get then c.abort
+  let _ ← c.connect
   remoteAgent c hello tally table seed house bidding play (onEnd := do exited (← c.close)) onInvalid
 
 end Skat.League

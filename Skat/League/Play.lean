@@ -1,4 +1,5 @@
 import Std.Sync.Mutex
+import Std.Internal.UV.Signal
 import Skat.Http
 import Skat.League.Run
 
@@ -99,6 +100,10 @@ structure State where
   /-- `bye` was sent. -/
   over : Bool := false
   quit : Bool := false
+  /-- Why the server stopped accepting connections, if it did. -/
+  serverError : Option String := none
+  /-- `Session.abort` was called: the rest of the deal is not shown. -/
+  aborted : Bool := false
 
 structure Session where
   cfg : Config
@@ -114,9 +119,19 @@ structure Session where
   /-- The person's hand at the start of the current table. -/
   startHand : IO.Ref CardSet
 
-/-- Comparison that does not stop at the first difference. -/
-def sameToken (a b : String) : Bool :=
-  a.length == b.length && !(a.toList.zip b.toList).any fun (x, y) => x != y
+/--
+Comparison in constant time: the bytes of every position up to the longer
+length are compared (missing ones count as 0), and a difference in length or
+in a byte only sets a bit of the accumulator, so the time depends on the
+lengths only, not on where the strings differ.
+-/
+def sameToken (a b : String) : Bool := Id.run do
+  let x := a.toUTF8
+  let y := b.toUTF8
+  let mut diff : UInt8 := if x.size == y.size then 0 else 1
+  for i in [0:max x.size y.size] do
+    diff := diff ||| (x[i]?.getD 0 ^^^ y[i]?.getD 0)
+  return diff == 0
 
 def hexOf (bytes : ByteArray) : String :=
   String.join (bytes.toList.map fun b =>
@@ -135,6 +150,7 @@ private def push (s : Session) (j : Json) (newSegment : Bool := false) : IO Unit
 
 /-- A `notice` for the page. -/
 def notice (s : Session) (text : String) : IO Unit := do
+  if (← s.state.atomically get).aborted then return
   if s.cfg.verbose then IO.eprintln s!"  {text}"
   s.push (Json.mkObj [("type", "notice"), ("text", Json.str text)])
 
@@ -360,8 +376,66 @@ def create (cfg : Config) (engines : Array Engine) : IO Session := do
     { cfg, engines, server, page, token := hexOf (← IO.getRandomBytes 32)
       state := ← Std.Mutex.new {}, nextId := ← IO.mkRef 1, players := ← IO.mkRef #[]
       dealNo := ← IO.mkRef 0, startHand := ← IO.mkRef ∅ }
-  let _ ← IO.asTask (prio := .dedicated) (server.serve cfg.http s.handle)
+  let _ ← IO.asTask (prio := .dedicated) do
+    if let some e ← server.serve cfg.http s.handle then
+      -- the page cannot reach the referee any more: end the session
+      s.state.atomically (modify fun st => { st with serverError := some (toString e) })
+      s.quit
   return s
+
+/--
+Stop at once: end the session, kill every engine process (with everything it
+started, and its container) and stop the server. For an interrupted referee.
+-/
+def Session.abort (s : Session) : IO Unit := do
+  s.state.atomically (modify fun st => { st with aborted := true })
+  s.quit
+  for e in s.engines do
+    if let .submission _ sub _ := e then sub.abortAll
+  s.server.stop
+
+/--
+What an interrupted referee must stop: the actions of `add` (killing engine
+processes, the session), run by `abort`. An action added after `abort` runs at
+once; `add` registers before it looks at `aborted` and `abort` sets it before
+it looks at the actions, so every action runs (some maybe twice).
+-/
+structure Aborts where
+  aborted : IO.Ref Bool
+  actions : IO.Ref (Array (IO Unit))
+
+def Aborts.new : IO Aborts := return { aborted := ← IO.mkRef false, actions := ← IO.mkRef #[] }
+
+def Aborts.add (a : Aborts) (act : IO Unit) : IO Unit := do
+  a.actions.modify (·.push act)
+  if ← a.aborted.get then try act catch _ => pure ()
+
+def Aborts.abort (a : Aborts) : IO Unit := do
+  a.aborted.set true
+  for act in ← a.actions.get do try act catch _ => pure ()
+
+/--
+On `SIGINT` (Ctrl-C) or `SIGTERM`, `abort` and exit with 128 plus the signal
+number. The engines run in sessions of their own, so the terminal's `SIGINT`
+reaches the referee only; without this, a hung engine would outlive it. Armed
+before the first engine starts, so that an interrupt during a handshake or the
+start of a container stops it too. Returns the action that removes the handlers
+again (the program cannot exit while they wait).
+-/
+def Aborts.stopOnSignals (a : Aborts) : IO (IO Unit) := do
+  let signals ← [2, 15].mapM fun (n : Int32) => Std.Internal.UV.Signal.mk n false
+  let fired : List (Task (Option Nat)) ← signals.mapM fun sig => do
+    return (← sig.next).result?.map (sync := true) (·.map Int.toNat)
+  let done : IO.Promise Unit ← IO.Promise.new
+  let waits := done.result?.map (sync := true) (fun _ => none) :: fired
+  let _ ← IO.asTask (prio := .dedicated) do
+    let some n ← IO.waitAny waits | return
+    IO.eprintln "interrupted: stopping the engines"
+    a.abort
+    IO.Process.exit (128 + n).toUInt8
+  return do
+    for sig in signals do sig.stop
+    done.resolve ()
 
 /-- The result of a session. -/
 structure Summary where
@@ -447,6 +521,8 @@ def Session.run (s : Session) : IO Summary := do
   s.state.atomically (modify fun st => { st with over := true })
   IO.sleep cfg.lingerMs.toUInt32
   s.server.stop
+  if let some e := (← s.state.atomically get).serverError then
+    throw (IO.userError s!"the server stopped accepting connections: {e}")
   return { summary with invalid := (← tally.invalid.get).size }
 
 end Skat.League.Play
