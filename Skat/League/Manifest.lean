@@ -311,7 +311,7 @@ def parseAsset (limits : AssetLimits) (i : Nat) (t : TomlTable) : Except String 
   let size : Option Nat ← match t.get? "size" with
     | none => pure none
     | some (.int n) =>
-      if n < 0 then throw s!"{where_}: negative size"
+      if n <= 0 then throw s!"{where_}: size must be positive (an asset is not empty)"
       else if n.toNat > limits.maxFileBytes then
         throw s!"{where_}: size {n} is over the limit of {limits.maxFileBytes} bytes per asset"
       else pure (some n.toNat)

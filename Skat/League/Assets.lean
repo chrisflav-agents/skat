@@ -80,10 +80,13 @@ private def fileSize (f : System.FilePath) : IO Nat := return (← f.metadata).b
 Download `url` to `dest` with at most `maxBytes` bytes. Redirects are not left
 to curl: every hop is checked against `allowedHosts` before it is requested.
 `-q` keeps curl from reading a `.curlrc`; `--proto =https` refuses any other
-protocol.
+protocol. A cap of 0 fails without a request: curl reads `--max-filesize 0`
+as no limit at all.
 -/
 def fetchUrl (cfg : AssetConfig) (url : String) (dest : System.FilePath) (maxBytes : Nat)
     (why : String := "the limit") : IO Unit := do
+  if maxBytes == 0 then
+    throw (IO.userError s!"{url}: no bytes left to download ({why})")
   let mut url := url
   for _ in [0:maxRedirects + 1] do
     unless allowedUrl url do

@@ -101,7 +101,12 @@ fails "a smaller file than the declared size" "expected size $((size + 1))" \
 fails "a file over the cap per asset" "more than 1048576 bytes" "$(submission big.bin)" --asset-max-mb 1
 fails "a file of unknown length over the cap" "more than 1048576 bytes" "$(submission unsized.bin)" --asset-max-mb 1
 fails "a declared size over the cap" "over the limit" "$(submission model.bin "$sha" ", size = 2000000")" --asset-max-mb 1
+before=$(wc -l < "$tmp/log")
 fails "assets over the total cap" "in total" "$(submission model.bin)" --assets-max-mb 0
+# curl reads --max-filesize 0 as no limit: nothing left of the total cap means no request at all
+[ "$(wc -l < "$tmp/log")" = "$before" ] && echo "ok   no download with nothing left of the total cap" \
+  || { echo "FAIL a download with nothing left of the total cap"; failed=1; }
+fails "a declared size of 0" "size must be positive" "$(submission model.bin "$sha" ", size = 0")"
 if grep -q '^evil.example' "$tmp/log"; then echo "FAIL evil.example was contacted"; failed=1
 else echo "ok   evil.example was never contacted"; fi
 if ls "$tmp/cache/assets" | grep -qv "^$sha\$"; then
