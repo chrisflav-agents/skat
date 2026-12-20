@@ -776,11 +776,11 @@ def testSite : TestM Unit := do
     match Lean.Json.parse (← IO.FS.readFile e.path) with
     | .ok j => truns := truns.push { file := e.fileName, json := j }
     | .error err => check s!"site fixture {e.fileName}" false err
-  -- an untrusted name in the ratings and pairs of the latest tournament
+  -- an untrusted name in the ratings and pairs of the tournaments (readDir has no fixed order)
   let evil := "<script>alert(2)</script>"
   let rename (j : Lean.Json) : Lean.Json :=
     Lean.Json.parse ((j.compress.replace "\"random-python\"" s!"\"{evil}\"")) |>.toOption |>.getD j
-  truns := truns.modify (truns.size - 1) fun r => { r with json := rename r.json }
+  truns := truns.map fun r => { r with json := rename r.json }
   let tfiles := generate "https://github.com/chrisflav/skat" truns "<p>METHODS</p>"
   let tfile (p : String) : String := ((tfiles.find? (·.1 == p)).map (·.2)).getD ""
   let tindex := tfile "index.html"
