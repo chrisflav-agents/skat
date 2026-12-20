@@ -1322,8 +1322,63 @@ def testPlaySecurity (s : Session) : TestM Unit := do
   let big ← Http.request port "POST" s!"/answer?token={s.token}" (host.push ("Content-Type", "application/json"))
     (ByteArray.mk (Array.replicate (70 * 1024) 32))
   check "play: a body too large" (big.status == 413)
+  check "play: a duplicate Host"
+    ((← get s!"/?token={s.token}" (host.push ("Host", s!"evil.example:{port}"))).status == 400)
+
+/-- The HTTP server's parser, connection limit and accept loop, and the token comparison. -/
+def testHttp : TestM Unit := do
+  check "token: equal" (sameToken "00ff" "00ff" && sameToken "" "")
+  check "token: differs in the first or the last position" (!sameToken "10ff" "00ff" && !sameToken "00fe" "00ff")
+  check "token: a prefix or a longer string is not the token"
+    (!sameToken "00f" "00ff" && !sameToken "00ff0" "00ff" && !sameToken "" "00ff")
+  check "token: a NUL after the token is not padding" (!sameToken "00ff\x00" "00ff")
+  let parsed (hs : List String) : Bool :=
+    (Http.parseHead ("\r\n".intercalate ("GET / HTTP/1.1" :: hs))).toOption.isSome
+  check "http: headers" (parsed ["Host: a", "Accept: x", "accept: y", "X-Time: 10:30"])
+  check "http: a header line without a colon" (!parsed ["Host: a", "garbage"])
+  check "http: a header name with a space" (!parsed ["Bad Name: a"])
+  check "http: duplicate Host, Content-Length or Origin"
+    (!parsed ["Host: a", "host: b"] && !parsed ["Content-Length: 1", "Content-Length: 1"] &&
+     !parsed ["Origin: http://a", "ORIGIN: http://a"])
+  check "http: transient accept errors"
+    (Http.transientAcceptError (.resourceExhausted none 24 "too many open files") &&
+     Http.transientAcceptError (.interrupted "accept" 4 "interrupted system call") &&
+     Http.transientAcceptError (.otherError 103 "software caused connection abort"))
+  check "http: a permanent accept error" (!Http.transientAcceptError (.invalidArgument none 9 "bad file descriptor"))
+  -- connections over the limit get a 503 from the accept loop, the others are not disturbed
+  let srv ← Http.Server.listen
+  let log ← IO.mkRef (#[] : Array String)
+  let served ← IO.asTask (prio := .dedicated)
+    (srv.serve { maxConns := 2 } (fun _ c => do let _ ← Http.respond c 200 #[] "hi".toUTF8)
+      (log := fun m => log.modify (·.push m)))
+  let idle ← (List.range 2).mapM fun _ => Http.connect srv.port
+  IO.sleep 100
+  let start ← IO.monoMsNow
+  let over ← try some <$> Http.request srv.port "GET" "/" #[("Host", "x")] (ms := 3000) catch _ => pure none
+  check "http: a connection over the limit gets 503 at once"
+    (over.any (·.status == 503) && (← IO.monoMsNow) - start < 2000) s!"{over.map (·.status)}"
+  for c in idle do try c.close catch _ => pure ()
+  IO.sleep 200
+  let ok ← Http.request srv.port "GET" "/" #[("Host", "x")]
+  check "http: below the limit again" (ok.status == 200)
+  -- a permanent error of accept (the socket closed under the loop) ends it, logged
+  try srv.sock.close catch _ => pure ()
+  let res ← IO.wait served
+  check "http: a permanent accept error ends the loop"
+    (match res with | .ok (some _) => true | _ => false) s!"{(← log.get)}"
+  check "http: and is logged" ((← log.get).any (·.startsWith "cannot accept connections any more"))
+  -- in a session, the referee ends the session with an error then
+  let s ← Play.create (playCfg "full" 1) #[.builtin "house agent" AI.houseAgent, .builtin "house agent" AI.houseAgent]
+  let run ← IO.asTask (prio := .dedicated) s.run
+  IO.sleep 200
+  try s.server.sock.close catch _ => pure ()
+  check "play: the session ends when the server cannot accept any more"
+    (match ← IO.wait run with
+      | .error e => ((toString e).splitOn "stopped accepting connections").length > 1
+      | .ok _ => false)
 
 def testPlay : TestM Unit := do
+  testHttp
   -- whole deals with an auction against the house agent and an engine process, through HTTP
   let s ← Play.create (playCfg "full" 3) #[.builtin "house agent" AI.houseAgent, ← shEngine "first-legal"]
   check "play: the URL" (s.url == s!"http://127.0.0.1:{s.server.port}/?token={s.token}" && s.token.length == 64)

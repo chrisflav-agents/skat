@@ -1,10 +1,12 @@
 """A scripted browser for `skat-league play` (see docs/play.md), standard library only.
 
     python3 -I tests/play/client.py URL DEALS
+    python3 -I tests/play/client.py URL hello
 
 Checks that requests without the token or with a foreign Host or Origin are
 refused, then plays the session through the event stream, answering every
 request with its first option, and checks that DEALS tables ended before `bye`.
+With `hello` instead of DEALS it only answers the handshake and leaves.
 """
 
 import http.client
@@ -15,7 +17,8 @@ import urllib.parse
 
 def main() -> int:
     url = urllib.parse.urlsplit(sys.argv[1])
-    deals = int(sys.argv[2])
+    only_hello = sys.argv[2] == "hello"
+    deals = 0 if only_hello else int(sys.argv[2])
     token = urllib.parse.parse_qs(url.query)["token"][0]
     host, port = url.hostname, url.port
     me = f"{host}:{port}"
@@ -89,6 +92,9 @@ def main() -> int:
             break
         elif "id" in msg:
             answer(msg)
+            if only_hello and msg["type"] == "hello":
+                print("ok: handshake answered")
+                return 0
     if ends != deals:
         print(f"FAIL {ends} tables, expected {deals}")
         return 1

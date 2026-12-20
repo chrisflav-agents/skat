@@ -760,10 +760,11 @@ def playCmd (o : Options) : IO UInt32 := do
   IO.println "(only this URL with its token is accepted; press Ctrl-C to stop)"
   (← IO.getStdout).flush
   if !o.noOpen then openBrowser session.url
-  session.stopOnSignals
+  let disarm ← session.stopOnSignals
   let summary ← try session.run catch e =>
     session.abort
     throw e
+  finally disarm
   let names := Play.names engines
   IO.println <| s!"{summary.deals} deal(s); Seeger-Fabian points: " ++
     ", ".intercalate ((names.zip summary.points).toList.map fun (n, p) => s!"{n} {p}")

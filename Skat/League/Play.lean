@@ -102,6 +102,8 @@ structure State where
   quit : Bool := false
   /-- Why the server stopped accepting connections, if it did. -/
   serverError : Option String := none
+  /-- `Session.abort` was called: the rest of the deal is not shown. -/
+  aborted : Bool := false
 
 structure Session where
   cfg : Config
@@ -148,6 +150,7 @@ private def push (s : Session) (j : Json) (newSegment : Bool := false) : IO Unit
 
 /-- A `notice` for the page. -/
 def notice (s : Session) (text : String) : IO Unit := do
+  if (← s.state.atomically get).aborted then return
   if s.cfg.verbose then IO.eprintln s!"  {text}"
   s.push (Json.mkObj [("type", "notice"), ("text", Json.str text)])
 
@@ -385,6 +388,7 @@ Stop at once: end the session, kill every engine process (with everything it
 started, and its container) and stop the server. For an interrupted referee.
 -/
 def Session.abort (s : Session) : IO Unit := do
+  s.state.atomically (modify fun st => { st with aborted := true })
   s.quit
   for e in s.engines do
     if let .submission _ sub _ := e then sub.abortAll
@@ -394,16 +398,23 @@ def Session.abort (s : Session) : IO Unit := do
 On `SIGINT` (Ctrl-C) or `SIGTERM`, `abort` the session and exit with 128 plus
 the signal number. The engines run in sessions of their own, so the terminal's
 `SIGINT` reaches the referee only; without this, a hung engine would outlive it.
+Returns the action that removes the handlers again (the program cannot exit
+while they wait).
 -/
-def Session.stopOnSignals (s : Session) : IO Unit := do
-  let int ← (← Std.Internal.UV.Signal.mk 2 false).next
-  let term ← (← Std.Internal.UV.Signal.mk 15 false).next
+def Session.stopOnSignals (s : Session) : IO (IO Unit) := do
+  let signals ← [2, 15].mapM fun (n : Int32) => Std.Internal.UV.Signal.mk n false
+  let fired : List (Task (Option Nat)) ← signals.mapM fun sig => do
+    return (← sig.next).result?.map (sync := true) (·.map Int.toNat)
+  let done : IO.Promise Unit ← IO.Promise.new
+  let waits := done.result?.map (sync := true) (fun _ => none) :: fired
   let _ ← IO.asTask (prio := .dedicated) do
-    let some n ← IO.waitAny [int.result?, term.result?] | return
+    let some n ← IO.waitAny waits | return
     IO.eprintln "interrupted: stopping the engines"
     s.abort
-    IO.Process.exit (128 + n.toNat).toUInt8
-  return ()
+    IO.Process.exit (128 + n).toUInt8
+  return do
+    for sig in signals do sig.stop
+    done.resolve ()
 
 /-- The result of a session. -/
 structure Summary where

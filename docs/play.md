@@ -18,6 +18,7 @@ describes that transport, so that other front ends can be written against it.
 - [Messages](#messages)
 - [Errors and disconnects](#errors-and-disconnects)
 - [Engines that fail](#engines-that-fail)
+- [Stopping](#stopping)
 
 ## Starting
 
@@ -84,7 +85,9 @@ The server is meant for one browser tab on the same machine:
   `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and a
   `Content-Security-Policy` that only allows the page's own script and style.
 - Request heads are limited to 16 KiB, bodies to 64 KiB, connections to 32 at
-  a time.
+  a time (more get `503` at once). A head with a line without a colon, or with
+  more than one `Host`, `Content-Length` or `Origin` header, gets `400`.
+- The token is compared in constant time.
 - The token is in the URL, so it appears in the history of the browser and,
   briefly, in the command line of the program that opens the browser; anyone
   who can read those on your machine could join your seat. It is new every
@@ -144,11 +147,17 @@ on stdout, e.g. `{"id": 3, "bid": null}` or `{"id": 9, "card": "HA"}`.
 | `413` | the body is longer than 64 KiB |
 | `415` | the `Content-Type` is not `application/json` |
 
+An answer with an `"error"` field, e.g. `{"id": 9, "error": "I give up"}`,
+is accepted (`204`) whatever else it holds: as for an engine, it hands the
+decision to the house agent.
+
 ### `POST /quit`
 
 Ends the session after the current deal: a pending request of your seat and
 all later ones of this deal are answered by the house agent, then the server
-sends `bye`, prints the scores and exits. The body is ignored; `204`.
+sends `bye`, prints the scores and exits. Like `/answer`, it needs
+`Content-Type: application/json` (else `415`); the body is ignored, e.g. `{}`.
+The response is `204`.
 
 ## Messages
 
@@ -187,6 +196,11 @@ tricks so far; the page needs no rules of its own.
   replaced by the house agent's, as in the leagues.)
 - When the session ends, the server sends `bye`, keeps serving for two seconds
   so that the page gets it, and exits. Requests after that fail to connect.
+- If the server cannot accept connections, it logs why and, for a passing
+  shortage (too many open files, an aborted connection, an interrupted call),
+  tries again after 100 ms. Any other error ends the session: the house agent
+  finishes the current deal for you and `skat-league play` exits with the
+  error, instead of waiting for a page that can no longer reach it.
 
 ## Engines that fail
 
@@ -196,3 +210,21 @@ missing, late or invalid answer, a crash or a hang is replaced by the house
 agent's answer for that decision, so the deal goes on. The page gets a
 `notice` about it. An engine that never completes the handshake is refused at
 the start.
+
+## Stopping
+
+Press Ctrl-C (or send `SIGTERM`) to stop at once. The engines run in process
+groups and sessions of their own, so the terminal's interrupt reaches only
+`skat-league play`; on `SIGINT` or `SIGTERM` it kills every engine process
+(with everything it started, even a hung one) and removes its container, then
+exits with status 130 (`SIGINT`) or 143 (`SIGTERM`). `POST /quit` instead ends
+the session after the current deal and prints the scores.
+
+If `skat-league play` itself is killed with `SIGKILL` (or crashes), it cannot
+clean up. Engine processes that do not exit when their standard input closes
+are then left running, and containers stay behind. Remove the containers of
+`skat-league` with
+
+```sh
+docker rm -f -v $(docker ps -aq --filter label=skat-league)
+```
