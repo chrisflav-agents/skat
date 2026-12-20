@@ -260,4 +260,4 @@ comment job works once it is merged.
 
 ## License
 
-BSD-3-Clause, see [LICENSE](LICENSE).
+Apache License 2.0, see [LICENSE](LICENSE).
