@@ -392,7 +392,7 @@ def headToHead (root : String) (lg : Json) : String := Id.run do
       | none => cell "–"
   return "<h3>Head to head</h3>\n<p class=\"muted\">Points per seat-game of the row minus the " ++
     "column in their duplicate match, ± standard error.</p>\n" ++
-    table (["Row − column"] ++ names.toList.map esc) rows
+    table (["Row − column"] ++ names.toList) rows
 
 /-- The CSS colour of categorical slot `k` (0 to 7). -/
 def slotColor (k : Nat) : String := s!"var(--s{k % 8 + 1})"
@@ -475,7 +475,7 @@ def historyTable (root : String) (runs : Array Run) (l : String) : String := Id.
     for x in arr (get (tournamentLeague r.json l) ["ratings"]) do
       let n := str (get x ["name"])
       if !isHouse n && !names.contains n then names := names.push n
-  return table (["Tournament"] ++ names.toList.map esc) (ts.map fun r =>
+  return table (["Tournament"] ++ names.toList) (ts.map fun r =>
     [cell (link s!"{root}data/runs/{r.file}" (str (get r.json ["date"])))] ++ names.toList.map fun n =>
       match (arr (get (tournamentLeague r.json l) ["ratings"])).find? (fun x => str (get x ["name"]) == n) with
       | some x => ratingCell x
