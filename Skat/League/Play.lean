@@ -91,6 +91,8 @@ structure Pending where
 structure State where
   /-- Every message to the page; message `i` has the sequence number `i + 1`. -/
   msgs : Array String := #[]
+  /-- The id of every message that is a request. -/
+  requestIds : Array (Option Nat) := #[]
   /-- The first message of the current part of the session (handshake or table). -/
   segment : Nat := 0
   pending : Option Pending := none
@@ -128,7 +130,7 @@ def url (s : Session) : String := s!"http://127.0.0.1:{s.server.port}/?token={s.
 private def push (s : Session) (j : Json) (newSegment : Bool := false) : IO Unit :=
   s.state.atomically do
     let st ← get
-    set { st with msgs := st.msgs.push j.compress
+    set { st with msgs := st.msgs.push j.compress, requestIds := st.requestIds.push none
                   segment := if newSegment then st.msgs.size else st.segment }
 
 /-- A `notice` for the page. -/
@@ -189,6 +191,7 @@ def request (s : Session) (hello : Option Hello) (ty : String) (fields : List (S
     let st ← get
     if st.quit then return true
     set { st with pending := some { id, check, answer }, msgs := st.msgs.push msg.compress
+                  requestIds := st.requestIds.push (some id)
                   segment := if ty == "hello" then st.msgs.size else st.segment }
     return false
   if quit then return .error "the session ends"
@@ -293,8 +296,15 @@ partial def stream (s : Session) (r : Request) (c : Socket) : IO Unit := do
     let st ← s.state.atomically get
     let now ← IO.monoMsNow
     if next < st.msgs.size then
-      let text := String.join ((st.msgs.extract next st.msgs.size).toList.zipIdx.map fun (m, i) =>
-        s!"id: {next + i + 1}\ndata: {m}\n\n")
+      -- requests that are no longer pending (answered, maybe in another tab, or by the
+      -- house agent) are left out, so that a reloaded page does not ask them again
+      let pendingId := st.pending.map (·.id)
+      let text := String.join ((List.range (st.msgs.size - next)).filterMap fun i =>
+        let k := next + i
+        match st.requestIds[k]! with
+        | some id => if some id == pendingId then some s!"id: {k + 1}\ndata: {st.msgs[k]!}\n\n" else none
+        | none => some s!"id: {k + 1}\ndata: {st.msgs[k]!}\n\n")
+      if text.isEmpty then loop st.msgs.size lastSent else
       unless ← sendString c text do return
       loop st.msgs.size now
     else

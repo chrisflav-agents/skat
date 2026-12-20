@@ -1187,6 +1187,8 @@ structure Browsed where
   bye : Bool := false
   /-- Statuses of the answers it got wrong on purpose. -/
   refused : Array Nat := #[]
+  /-- Ids of the requests in a stream opened afresh after an answer, and that answer's id. -/
+  fresh : Option (Array Nat × Nat) := none
   reconnects : Nat := 0
   errors : Array String := #[]
 
@@ -1262,6 +1264,17 @@ partial def browse (s : Session) (reconnect wrongFirst : Bool := false) (quitAft
             ("card", (browserAnswer j 0).getObjValD "card")])
           out.modify fun b => { b with refused := b.refused ++ #[bad.status, stale.status] }
         let r ← postJson s "/answer" (browserAnswer j (← deal.get))
+        -- a page loaded now gets the deal so far, without the requests answered already
+        if reconnect && str? j "type" == some "play" && (← out.get).fresh.isNone then
+          let st ← Http.openRequest s.server.port "GET" s!"/events?token={s.token}" (hostHeaders s)
+          let rec ids (acc : Array Nat) : IO (Array Nat) := do
+            let some line ← st.line 300 | return acc
+            match Json.parse (line.drop 6).toString with
+            | .ok m => ids (if line.startsWith "data: " then acc ++ (nat? m "id").toArray else acc)
+            | .error _ => ids acc
+          let got ← ids #[]
+          st.close
+          out.modify fun b => { b with fresh := some (got, id) }
         -- 409: the session ended (a quit) before the answer
         if r.status != 204 && r.status != 409 then
           out.modify fun b => { b with errors := b.errors.push s!"answer {id}: {r.status} {r.text}" }
@@ -1323,6 +1336,8 @@ def testPlay : TestM Unit := do
   check "play: the handshake goes to the page" ((b.msgs[0]?.bind (str? · "type")) == some "hello")
   check "play: reconnected with Last-Event-ID" (b.reconnects == 1 &&
     (b.msgs.filter (str? · "type" == some "start")).size == 3)
+  check "play: a new page does not get answered requests again"
+    (b.fresh.any fun (ids, answered) => ids.all (· > answered)) s!"{repr b.fresh}"
   check "play: an illegal card and a stale id are refused" (b.refused == #[400, 409]) s!"{b.refused}"
   let ends := b.msgs.filter (str? · "type" == some "end")
   check "play: every end has the points of every seat"

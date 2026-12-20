@@ -105,8 +105,8 @@ All paths take `?token=TOKEN` (or the header).
 ### `GET /events`
 
 A `text/event-stream`. Every message the referee sends to your seat is one
-event: `id` is its sequence number (from 1, counting up by one), `data` the
-message as one line of JSON, exactly as a submission reads it on stdin:
+event: `id` is its sequence number (from 1, increasing), `data` the message
+as one line of JSON, exactly as a submission reads it on stdin:
 
 ```
 id: 7
@@ -126,6 +126,10 @@ Where the stream starts:
   again, including the pending request.
 
 Several streams may be open at the same time; each gets every message.
+Requests that are no longer pending when a stream gets to them (answered, in
+this or another tab, or by the house agent after `--human-timeout`) are left
+out, so a page never sees a request it need not answer, and the sequence
+numbers may skip them.
 
 ### `POST /answer`
 
