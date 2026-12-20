@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Skat</title>
+<link rel="stylesheet" href="play.css?token={{TOKEN}}">
+</head>
+<body>
+<header>
+  <h1>Skat</h1>
+  <p id="status" role="status" aria-live="polite"></p>
+  <div class="tools">
+    <button type="button" id="lang" lang="de">Deutsch</button>
+    <button type="button" id="quit" data-t="quit">Quit</button>
+  </div>
+</header>
+<main>
+  <p id="error" role="alert" hidden></p>
+
+  <section id="table" aria-labelledby="table-title">
+    <h2 id="table-title" data-t="table">Table</h2>
+    <p id="game" aria-live="polite"></p>
+    <ol id="seats"></ol>
+    <div class="tricks">
+      <figure>
+        <figcaption data-t="trick">Current trick</figcaption>
+        <ol id="trick" class="cards" aria-live="polite"></ol>
+      </figure>
+      <figure>
+        <figcaption data-t="lastTrick">Last trick</figcaption>
+        <ol id="last-trick" class="cards"></ol>
+      </figure>
+    </div>
+    <figure id="open-figure" hidden>
+      <figcaption data-t="openCards">The declarer's open cards</figcaption>
+      <ol id="open" class="cards"></ol>
+    </figure>
+  </section>
+
+  <section id="you" aria-labelledby="you-title">
+    <h2 id="you-title" data-t="yourHand">Your hand</h2>
+    <div id="prompt" aria-live="assertive"></div>
+    <ol id="hand" class="cards"></ol>
+  </section>
+
+  <section id="history" aria-labelledby="log-title">
+    <h2 id="log-title" data-t="log">What happened</h2>
+    <ol id="log"></ol>
+  </section>
+
+  <section id="scores" aria-labelledby="scores-title">
+    <h2 id="scores-title" data-t="scores">Scores (Seeger-Fabian points)</h2>
+    <table>
+      <thead><tr id="scores-head"></tr></thead>
+      <tbody id="scores-body"></tbody>
+      <tfoot><tr id="scores-total"></tr></tfoot>
+    </table>
+  </section>
+</main>
+<script src="play.js?token={{TOKEN}}"></script>
+</body>
+</html>

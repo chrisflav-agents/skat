@@ -1,5 +1,6 @@
 import Skat.League.Conformance
 import Skat.League.Tournament
+import Skat.League.Play
 
 open Lean (Json)
 open Skat Skat.League Skat.Protocol
@@ -38,6 +39,12 @@ structure Options where
   planOpts : Tournament.PlanOptions := {}
   /-- Downloads of assets; the cache is `CACHE/assets`. -/
   assetCfg : AssetConfig := {}
+  /-- Was `--seed` given? -/
+  seedSet : Bool := false
+  /-- `play`: the engines (`NAME`, `path:DIR`, `builtin:house`) and the session. -/
+  engines : Array String := #[]
+  playCfg : Play.Config := {}
+  noOpen : Bool := false
 deriving Inhabited
 
 /-- Are the submissions run in containers? -/
@@ -60,6 +67,7 @@ commands:
                 with ratings (--shard K/N runs one shard and writes its raw results)
   merge         merge the shards of a tournament (--shards DIR) into results with ratings
   plan          deals per league and shards of a tournament, from the last one (--previous)
+  play          play against two engines in the browser (see docs/play.md)
 
 Registry entries are built and run in containers (--sandbox docker, the default
 without --path): no network, fixed CPU, memory and process limits, a read-only
@@ -116,7 +124,18 @@ tournament, merge and plan:
   --shard-hours X    time budget of a shard (default 4), less the builds and the open league
   --build-seconds X  seconds to build a submission without a previous tournament (default 300)
   --open-seconds X   seconds of the open league of a submission without a previous tournament (default 120)
-  --max-shards N     most shards (default 32)"
+  --max-shards N     most shards (default 32)
+
+play:
+  --engine SPEC      an engine: a registry name, path:DIR or builtin:house (repeatable, at most
+                     two; --path DIR is path:DIR; missing engines are house agents)
+  --mode M           full (auction, skat and play, the default) or play (games set up as in
+                     the play league, from --games in turn)
+  --deals N          deals of the session (default: until you quit)
+  --seed N           the deals (default: random)
+  --port N           port on 127.0.0.1 (default: any free port)
+  --human-timeout S  the house agent answers for you after S seconds (default: no limit)
+  --no-open          do not open the browser"
 
 def splitList (s : String) : Array String :=
   ((s.splitOn ",").map (·.trimAscii.toString) |>.filter (· ≠ "")).toArray
@@ -140,6 +159,7 @@ def parseOptions : List String → Options → Except String Options
   | [], o => .ok o
   | "--no-build" :: rest, o => parseOptions rest { o with build := false }
   | "--quiet" :: rest, o => parseOptions rest { o with cfg.limits.stderr := false }
+  | "--no-open" :: rest, o => parseOptions rest { o with noOpen := true }
   | flag :: value :: rest, o => do
     let num : Except String Nat := match value.toNat? with
       | some n => .ok n
@@ -157,7 +177,15 @@ def parseOptions : List String → Options → Except String Options
       | "--deals" => do
         let n ← num
         pure { o with cfg.deals := n, dealsSet := true, planOpts.defaultDeals := n }
-      | "--seed" => do pure { o with cfg.seed := ← num }
+      | "--seed" => do pure { o with cfg.seed := ← num, seedSet := true }
+      | "--engine" => pure { o with engines := o.engines.push value }
+      | "--mode" =>
+        if value == "full" || value == "play" then pure { o with playCfg.mode := value }
+        else .error "--mode expects full or play"
+      | "--port" => do
+        let n ← num
+        if n < 65536 then pure { o with playCfg.port := n.toUInt16 } else .error "--port expects a port"
+      | "--human-timeout" => do pure { o with playCfg.humanTimeoutMs := (← num) * 1000 }
       | "--parallel" => do pure { o with cfg.parallel := max 1 (← num) }
       | "--timeout" => do pure { o with cfg.limits.requestMs := ← num }
       | "--hello-timeout" => do pure { o with cfg.limits.helloMs := ← num }
@@ -681,6 +709,63 @@ def conformanceCmd (o : Options) : IO UInt32 := do
   let ok ← conformance cmd o.cfg.limits (some m) o.transcript
   return if ok then 0 else 1
 
+/-! ## Playing in the browser -/
+
+/--
+Build and start an engine of `play`: `builtin:house`, `path:DIR` or a registry name.
+Registry entries run in containers unless `--sandbox none`, directories as local
+processes unless `--sandbox docker`, as for `run`.
+-/
+def playEngine (o : Options) (spec : String) : IO Play.Engine := do
+  if spec == "builtin:house" then return .builtin "house agent" AI.houseAgent
+  if spec.startsWith "builtin:" then throw (IO.userError s!"unknown built-in engine {spec}; there is builtin:house")
+  let ts ← if spec.startsWith "path:" then
+      targets { o with paths := #[(spec.drop 5).toString] }
+    else targets { o with paths := #[], only := #[spec] }
+  let some t := ts[0]? | throw (IO.userError s!"no engine {spec}")
+  if let some e := t.error then throw (IO.userError s!"{spec}: {e}")
+  let o := { o with sandbox := some (o.sandbox.getD (if t.registryName.isSome then "docker" else "none")) }
+  let m ← t.manifest o
+  IO.eprintln s!"== {m.name} ({t.dir}, sandbox {o.sandbox.get!})"
+  let (cmd, _) ← prepare o m t
+  let stats ← Stats.new
+  let (c, hello) ← Client.start "main" cmd o.cfg.limits stats
+  let _ ← c.close
+  match hello with
+  | .error e => throw (IO.userError s!"{m.name}: handshake failed: {e}")
+  | .ok hello => return .submission m.name (← Submission.new cmd o.cfg.limits stats) hello
+
+/-- Open `url` in the browser of the desktop; a failure is only reported. -/
+def openBrowser (url : String) : IO Unit := do
+  let cmd := if System.Platform.isOSX then "open" else "xdg-open"
+  try
+    let child ← IO.Process.spawn { cmd, args := #[url], stdin := .null, stdout := .null, stderr := .null }
+    let _ ← IO.asTask (prio := .dedicated) child.wait
+  catch _ => IO.eprintln s!"could not start {cmd}: open the URL yourself"
+
+def playCmd (o : Options) : IO UInt32 := do
+  let specs := o.engines ++ o.paths.map ("path:" ++ ·)
+  if specs.size > 2 then throw (IO.userError "play: at most two engines")
+  let specs := specs ++ (List.replicate (2 - specs.size) "builtin:house").toArray
+  let engines ← specs.mapM (playEngine o)
+  let seed ← if o.seedSet then pure o.cfg.seed else do
+    let b ← IO.getRandomBytes 4
+    pure (b.toList.foldl (fun acc x => 256 * acc + x.toNat) 0)
+  let deals := if o.dealsSet then o.cfg.deals else 0
+  let cfg := { o.playCfg with games := o.cfg.games, deals, seed }
+  let session ← Play.create cfg engines
+  IO.println s!"Play against {" and ".intercalate (engines.map (·.name)).toList} at\n\n  {session.url}\n"
+  IO.println "(only this URL with its token is accepted; press Ctrl-C to stop)"
+  (← IO.getStdout).flush
+  if !o.noOpen then openBrowser session.url
+  let summary ← session.run
+  let names := Play.names engines
+  IO.println <| s!"{summary.deals} deal(s); Seeger-Fabian points: " ++
+    ", ".intercalate ((names.zip summary.points).toList.map fun (n, p) => s!"{n} {p}")
+  if summary.invalid > 0 then
+    IO.println s!"{summary.invalid} engine answer(s) were replaced by the house agent's"
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   let (cmd, rest) := match args with
     | c :: r => (c, r)
@@ -697,6 +782,7 @@ def main (args : List String) : IO UInt32 := do
   | "tournament" => tournamentCmd o
   | "merge" => mergeCmd o
   | "plan" => planCmd o
+  | "play" => playCmd o
   | "changed" =>
     let some base := o.base | throw (IO.userError "changed needs --base FILE")
     let read (f : String) : IO (Array Entry) := do
