@@ -168,6 +168,21 @@ jobs:
           jq -e '[.submissions[] | select(.error)] | length == 0' "$RUNNER_TEMP/runs/sandbox.json"
           .lake/build/bin/skat-site --runs "$RUNNER_TEMP/runs" --out "$RUNNER_TEMP/site"
 
+      # The path of the scheduled Leaderboard: a tournament in two shards in
+      # containers, merged.
+      - name: Tournament shards in containers
+        run: |
+          mkdir -p tshards
+          for k in 0 1; do
+            .lake/build/bin/skat-league tournament --sandbox docker --quiet --leagues play,full \
+              --games suit --deals 1 --chunk 1 --boot 100 --parallel 2 \
+              --path examples/house --path examples/random-python --shard "$k/2" --json "tshards/$k.json"
+          done
+          .lake/build/bin/skat-league merge --shards tshards --json tournament.json --markdown tournament.md
+          cat tournament.md >> "$GITHUB_STEP_SUMMARY"
+          jq -e '[.submissions[] | select(.error)] | length == 0' tournament.json
+          jq -e '.tournament.leagues.play.ratings | length == 3' tournament.json
+
       - name: No container is left
         if: always()
         run: |
