@@ -628,6 +628,8 @@ def testSandbox : TestM Unit := do
   check "sandbox: image tags keep different names apart" (imageTag "a.b" != imageTag "a_b")
   check "sandbox: base images are pinned by digest"
     (baseImages.all fun (_, i, _) => has i ":" && has i "@sha256:" && (i.splitOn "@sha256:")[1]!.length == 64)
+  check "sandbox: the frontend is pinned by digest"
+    (dockerfileFrontend.startsWith "docker/dockerfile:1@sha256:" && (dockerfileFrontend.splitOn "@sha256:")[1]!.length == 64)
   check "sandbox: the elan binary is pinned and checked"
     (has leanSetup s!"/releases/download/{elanVersion}/elan-$arch-unknown-linux-gnu.tar.gz"
       && has leanSetup "| sha256sum -c -" && !has leanSetup "latest" && !has leanSetup "elan-init.sh"
@@ -638,7 +640,14 @@ def testSandbox : TestM Unit := do
       ("#!/usr/bin/env docker\n# syntax=x\nFROM x\n", true), ("// syntax=x\nFROM x\n", true),
       ("\uFEFF//SYNTAX = x\r\nFROM x\r\n", true), ("{\"syntax\": \"x\"}\n", true),
       ("\uFEFF \n{\"Syntax\": \"x\"}", true), ("FROM x\n// a comment\nRUN true\n", false),
-      ("FROM x\n# syntaxes are fine\n", false), ("FROM x\nRUN echo '{\"syntax\": 1}'\n", false)] do
+      ("FROM x\n# syntaxes are fine\n", false), ("FROM x\nRUN echo '{\"syntax\": 1}'\n", false),
+      -- a `#!` line before the JSON form, and white space that only Unicode knows
+      ("#!/x\n{\"syntax\":\"evil/frontend\"}", true), ("\uFEFF#!/x\n{\"syntax\":\"evil/frontend\"}", true),
+      ("#!/x\r\n \u00A0{\"syntax\":\"x\"}", true), ("#\x0Csyntax=evil/fe\nFROM x", true),
+      ("\x0B//\u2003syntax=evil/fe\nFROM x", true), ("# syntax\x0C=evil/fe\nFROM x", true),
+      ("\u3000#\u0085syntax\u00A0=x\nFROM x", true), ("\u0085\n\u2028{\"syntax\":\"x\"}", true),
+      ("# check=error=true\n#\u200Bsyntax=x\nFROM x", true), ("# a comment about SyNtAx\nFROM x", true),
+      ("#!/usr/bin/env docker\nFROM x\n", false), ("\uFEFF# escape=`\n\nFROM x\n", false)] do
     check s!"sandbox: syntax directive in {f.quote}" (hasSyntaxDirective f == d)
   testElanSetup
   match dockerfileFor "python" m.build "sub" with
@@ -667,7 +676,8 @@ def testSandbox : TestM Unit := do
 done"
   let ct ← buildContainer cfg m echo.dir false
   let calls : IO String := IO.FS.readFile (state / "calls")
-  check "sandbox: builds the image" (has (← calls) s!"build -t {imageTag m.name} -f -")
+  check "sandbox: builds the image with the pinned frontend"
+    (has (← calls) s!"build -t {imageTag m.name} --build-arg BUILDKIT_SYNTAX={dockerfileFrontend} -f -")
   check "sandbox: the image id is recorded" (ct.imageId.startsWith "sha256:" && ct.base.isSome)
   -- an image with a VOLUME is refused
   IO.FS.writeFile (echo.dir / "Dockerfile") "FROM scratch\nVOLUME /data\n"
