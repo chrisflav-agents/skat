@@ -39,7 +39,10 @@ peak of its containers (which includes page cache) in sandboxed runs, the reside
 the process and its children in local runs.</li>
 <li><strong>Code size</strong>: non-blank lines and gzip-compressed bytes of the source files the
 submission names in <code>code</code> (default: its whole repository, without build
-directories and binary files).</li>
+directories, binary files and assets).</li>
+<li><strong>Model size</strong>: the bytes of the submission's <em>assets</em> (trained weights and
+other files of GitHub releases, pinned by SHA-256); the submission page lists every asset with its
+hash.</li>
 <li><strong>Invalid</strong>: answers that were missing, late or illegal; the house agent's answer
 is used instead.</li>
 <li>Every result is also broken down by game type.</li>
@@ -86,7 +89,12 @@ run = "target/release/my-engine"
 # the sandbox image: one of python, lean, rust, c, cpp, haskell, go, java
 # (default: guessed from language), or a Dockerfile of your own
 image = "rust"
-# dockerfile = "Dockerfile"</code></pre></li>
+# dockerfile = "Dockerfile"
+# files of GitHub releases, put at path before the build (at most 200 MB)
+assets = [
+  { path = "weights/net.bin", url = "https://github.com/jane/my-engine/releases/download/v1/net.bin",
+    sha256 = "&lt;64 hex digits&gt;", size = 12345678 },
+]</code></pre></li>
 <li>Test it with a checkout of the leaderboard repository:
 <pre><code>lake build skat-league
 .lake/build/bin/skat-league conformance --path ../my-engine

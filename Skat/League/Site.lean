@@ -9,7 +9,8 @@ website: plain HTML and CSS with a few lines of JavaScript to sort tables.
 
 * `index.html`: the latest run, per league (open, play, bidding, full) and per
   game type: correctness, strength (Δ ± standard error), time per position or
-  decision (median, 95th percentile), peak memory, code size, language,
+  decision (median, 95th percentile), peak memory, code size, model size
+  (the bytes of the assets), language,
   author and the pinned commit;
 * `submissions/NAME.html`: a submission's capabilities and game types, its
   latest results and its results in every run;
@@ -234,6 +235,31 @@ def memMb (s : Json) : Option Float :=
 
 def numCell (j : Json) : String := cell (esc (fmt j)) (num? j)
 
+/-- A size in bytes for display: `kB`, `MB` (powers of 1000) with three digits. -/
+def sizeText (b : Float) : String :=
+  let digits (x : Float) : String :=
+    let r := if x < 10.0 then (x * 100.0).round / 100.0 else if x < 100.0 then (x * 10.0).round / 10.0
+      else x.round
+    let t := toString r
+    -- `toString` of a Float prints six decimals
+    match t.splitOn "." with
+    | [i, f] => let f := (f.toList.reverse.dropWhile (· == '0')).reverse
+                if f.isEmpty then i else s!"{i}.{String.ofList (f.take 2)}"
+    | _ => t
+  if b < 1000.0 then s!"{b.round.toUInt64} B"
+  else if b < 1000000.0 then s!"{digits (b / 1000.0)} kB"
+  else if b < 1000000000.0 then s!"{digits (b / 1000000.0)} MB"
+  else s!"{digits (b / 1000000000.0)} GB"
+
+/-- The asset files of a submission in the results (`assets.files`). -/
+def assetFiles (s : Json) : Array Json := arr (get s ["assets", "files"])
+
+/-- The model size (total bytes of the assets), sorting by bytes; `–` without assets. -/
+def modelCell (s : Json) : String :=
+  match num? (get s ["assets", "bytes"]) with
+  | some b => if (assetFiles s).isEmpty then cell "–" (some 0) else cell (esc (sizeText b)) (some b)
+  | none => cell "–" (some 0)
+
 /-- `mean ± stderr`, coloured by sign, sorting by the mean. -/
 def diffCell (d : Json) : String :=
   match num? (get d ["mean"]) with
@@ -332,12 +358,12 @@ def matchSection (root l title : String) (run : Json) : String := Id.run do
 
 def submissionsTable (root repoUrl : String) (run : Json) : String :=
   table ["Submission", "Author", "Language", "Capabilities", "Games", "Lines", "gzip bytes",
-      "Peak MB", "OOM kills", "Failures", "Pinned commit"]
+      "Model size", "Peak MB", "OOM kills", "Failures", "Pinned commit"]
     ((submissionsOf run).map fun s =>
       let err := str (get s ["error"])
       [nameCell root s, textCell (esc (str (get s ["author"]))), textCell (esc (str (get s ["language"]))),
        cell (listText (get s ["capabilities"])), cell (listText (get s ["games"])),
-       numCell (get s ["code", "lines"]), numCell (get s ["code", "gzip_bytes"]),
+       numCell (get s ["code", "lines"]), numCell (get s ["code", "gzip_bytes"]), modelCell s,
        (match memMb s with | some m => cell (toString m.toUInt64) (some m) | none => cell "–"),
        numCell (get s ["oom_kills"]),
        if err.isEmpty then numCell (get s ["failures"])
@@ -378,6 +404,10 @@ def leagueCell (s : Json) (l : String) : String :=
   if m == .null then cell "–"
   else if l == "open" then openCell (get m ["summary"]) else diffCell (get m ["diff"])
 
+/-- The source of an asset: a link for a GitHub release download, else the text. -/
+def assetLink (url : String) : String :=
+  if isReleaseUrl url then s!"<code>{link url url}</code>" else s!"<code>{esc url}</code>"
+
 def submissionPage (repoUrl : String) (runs : Array Run) (name : String) : String := Id.run do
   let entries := runs.filterMap fun r =>
     ((submissionsOf r.json).find? fun s => str (get s ["name"]) == name).map (r, ·)
@@ -385,14 +415,25 @@ def submissionPage (repoUrl : String) (runs : Array Run) (name : String) : Strin
   let src := match sourceLink repoUrl last.json s with
     | some (href, text) => s!"<code>{link href text}</code>"
     | none => "–"
+  let files := assetFiles s
+  let model := if files.isEmpty then "no assets" else
+    let b := (num? (get s ["assets", "bytes"])).getD 0
+    s!"{esc (sizeText b)} ({esc (fmt (get s ["assets", "bytes"]))} bytes) in {files.size} " ++
+      (if files.size == 1 then "asset" else "assets")
+  -- only GitHub release URLs become links (`assetLink`)
+  let assetsTable := if files.isEmpty then "" else
+    "<h2>Assets</h2>\n" ++ table ["Path", "Bytes", "SHA-256", "Source"] (files.map fun f =>
+      [textCell s!"<code>{esc (str (get f ["path"]))}</code>", numCell (get f ["bytes"]),
+       textCell s!"<code>{esc (str (get f ["sha256"]))}</code>", textCell (assetLink (str (get f ["url"])))])
   let info := s!"<dl>
 <dt>Author</dt><dd>{esc (str (get s ["author"]))}</dd>
 <dt>Language</dt><dd>{esc (str (get s ["language"]))}</dd>
 <dt>Capabilities</dt><dd>{listText (get s ["capabilities"])}</dd>
 <dt>Game types</dt><dd>{listText (get s ["games"])}</dd>
 <dt>Code</dt><dd>{esc (fmt (get s ["code", "lines"]))} lines, {esc (fmt (get s ["code", "gzip_bytes"]))} bytes gzip-compressed</dd>
+<dt>Model</dt><dd>{model}</dd>
 <dt>Source</dt><dd>{src}</dd>
-</dl>\n"
+</dl>\n" ++ assetsTable
   let err := str (get s ["error"])
   let errHtml := if err.isEmpty then "" else s!"<p class=\"neg\">Did not run: {esc err}</p>\n"
   let latest := String.join (leagueTitles.map fun (l, t) =>

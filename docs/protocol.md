@@ -317,7 +317,48 @@ also broken down by game type.
 
 The harness also reports per submission: time per answer (median, p95),
 peak resident memory, code size (non-blank lines and gzip-compressed bytes of
-the source) and the number of failures.
+the source), model size (bytes of the assets) and the number of failures.
+
+## Submitting
+
+A submission is a directory with a `skat-submission.toml` (see the README for
+all of its keys). Files that do not belong in a Git repository, such as the
+trained weights of a network, are declared as **assets**: files of a GitHub
+release, pinned by their SHA-256, that the harness downloads and puts into the
+submission directory before the build:
+
+```toml
+assets = [
+  { path = "weights/joint.bin", url = "https://github.com/jane/my-engine/releases/download/v1/joint.bin", sha256 = "0123...cdef", size = 12345678 },
+]
+```
+
+- `path`: where the file goes, relative to the submission directory: parts of
+  letters, digits, `.`, `_`, `-` and `+` separated by `/`, no `.` or `..`
+  part, no `.git` part, no absolute path; unique, and no asset inside another
+  one. `path` must not be in the repository (tracked by Git), nothing else may
+  exist there in the checkout (an untracked file with the right hash, from an
+  earlier run, is kept) and no symbolic link may lie on the way.
+- `url`: a GitHub release download,
+  `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>` (tag and
+  file name of letters, digits, `.`, `_`, `-`, `+`); no other host. Directories of this repository (`path` entries of the registry) may
+  instead give a file of this repository, relative to its root.
+- `sha256`: the SHA-256 of the file (`sha256sum FILE`), 64 hex digits; mandatory.
+- `size` (optional): the size in bytes, checked as well.
+
+At most 32 assets, 100 MiB per file and 200 MiB in total (`--asset-max-mb`,
+`--assets-max-mb`). The harness downloads them with `curl` over HTTPS only,
+following redirects only to `github.com` and GitHub's release storage
+(`release-assets.githubusercontent.com`, `objects.githubusercontent.com`),
+with time and size limits; it checks the SHA-256 (and `size`) and keeps the
+file in a cache by its hash (`.league/assets/<sha256>`). A download that fails
+or a file with another hash fails the submission. The files are read-only;
+the harness's image checks after `build` that they are unchanged. A
+submission with its own `dockerfile` skips that check: the files it receives
+are the pinned ones all the same, and since it controls its whole image
+anyway, a check inside it would prove nothing. Assets do
+not count for the code size: the leaderboard shows their total size as the
+**model size**, and the results record the hash of every asset.
 
 ## Conformance
 
