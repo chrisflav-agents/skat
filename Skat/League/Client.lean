@@ -466,6 +466,21 @@ def close (c : Client) : IO Bool := c.lock.atomically do
   let _ ← c.terminate p
   return exited
 
+/--
+Kill the running process at once, without the lock (a request may hold it
+while it waits for a hung program): `SIGKILL` to its group, its descendants and
+every process with its marker, and the container removed. For a referee that is
+interrupted; the client is closed afterwards.
+-/
+def abort (c : Client) : IO Unit := do
+  c.closed.set true
+  let some p ← c.proc.get | return
+  c.proc.set none
+  let kids ← descendants p.pid
+  try p.signal true catch _ => pure ()
+  killProcesses (kids ++ (← markedProcesses p.marker))
+  let _ ← try p.cleanup catch _ => pure false
+
 end Client
 
 end Skat.League
