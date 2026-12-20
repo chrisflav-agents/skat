@@ -317,7 +317,7 @@ also broken down by game type.
 
 The harness also reports per submission: time per answer (median, p95),
 peak resident memory, code size (non-blank lines and gzip-compressed bytes of
-the source) and the number of failures.
+the source), model size (bytes of the assets) and the number of failures.
 
 ## Submitting
 
@@ -335,13 +335,14 @@ assets = [
 
 - `path`: where the file goes, relative to the submission directory: parts of
   letters, digits, `.`, `_`, `-` and `+` separated by `/`, no `.` or `..`
-  part, no absolute path; unique, and no asset inside another one. Nothing may
-  exist at `path` in the checkout (no file, no symbolic link on the way).
+  part, no `.git` part, no absolute path; unique, and no asset inside another
+  one. Nothing may exist at `path` in the checkout (a file with the right hash,
+  from an earlier run, is kept) and no symbolic link may lie on the way.
 - `url`: a GitHub release download,
-  `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>`; no other
-  host. Directories of this repository (`path` entries of the registry) may
+  `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>` (tag and
+  file name of letters, digits, `.`, `_`, `-`, `+`); no other host. Directories of this repository (`path` entries of the registry) may
   instead give a file of this repository, relative to its root.
-- `sha256`: the SHA-256 of the file, 64 lower-case hex digits; mandatory.
+- `sha256`: the SHA-256 of the file (`sha256sum FILE`), 64 hex digits; mandatory.
 - `size` (optional): the size in bytes, checked as well.
 
 At most 32 assets, 100 MiB per file and 200 MiB in total (`--asset-max-mb`,
