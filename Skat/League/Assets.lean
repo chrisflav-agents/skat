@@ -93,7 +93,7 @@ def fetchUrl (cfg : AssetConfig) (url : String) (dest : System.FilePath) (maxByt
       "--write-out", "%{http_code} %{redirect_url}", "--url", url]
     let out ← IO.Process.output { cmd := cfg.curl, args, stdin := .null }
     if out.exitCode == 63 then
-      throw (IO.userError s!"{url}: larger than the limit of {maxBytes} bytes")
+      throw (IO.userError s!"{url}: more than {maxBytes} bytes (the declared size or the limit per asset)")
     if out.exitCode != 0 then
       throw (IO.userError s!"{url}: download failed (curl exit code {out.exitCode}): {out.stderr.trimAscii}")
     let (code, next) := match (out.stdout.trimAscii.toString.splitOn " ") with
@@ -101,7 +101,7 @@ def fetchUrl (cfg : AssetConfig) (url : String) (dest : System.FilePath) (maxByt
       | [] => ("", "")
     if code == "200" then
       if (← fileSize dest) > maxBytes then
-        throw (IO.userError s!"{url}: larger than the limit of {maxBytes} bytes")
+        throw (IO.userError s!"{url}: more than {maxBytes} bytes (the declared size or the limit per asset)")
       return
     if ["301", "302", "303", "307", "308"].contains code && !next.isEmpty then
       url := next
@@ -122,27 +122,33 @@ submission is a directory of this repository.
 -/
 def fetchAsset (cfg : AssetConfig) (root : System.FilePath) (isLocal : Bool) (a : Asset) :
     IO System.FilePath := do
+  if a.isLocalSource && !isLocal then
+    throw (IO.userError (s!"{a.url} is not a GitHub release download (files of this repository " ++
+      "are only allowed for its own directories)"))
+  let maxBytes := min cfg.limits.maxFileBytes (a.size.getD cfg.limits.maxFileBytes)
+  let checkSize (f : System.FilePath) : IO Unit := do
+    let bytes ← fileSize f
+    if bytes > cfg.limits.maxFileBytes then
+      throw (IO.userError s!"{a.url}: {bytes} bytes, over the limit of {cfg.limits.maxFileBytes} bytes")
+    if let some n := a.size then
+      if bytes != n then throw (IO.userError s!"{a.url}: {bytes} bytes, expected size {n}")
   let cached := cfg.cache / a.sha256
   if ← cached.pathExists then
-    if (← sha256File cached) == a.sha256 then return cached
+    if (← sha256File cached) == a.sha256 then
+      checkSize cached
+      return cached
     IO.FS.removeFile cached
   IO.FS.createDirAll cfg.cache
   let tmp := cfg.cache / s!"{a.sha256}.part-{← IO.monoNanosNow}"
-  let maxBytes := min cfg.limits.maxFileBytes (a.size.getD cfg.limits.maxFileBytes)
   try
     if a.isLocalSource then
-      unless isLocal do
-        throw (IO.userError (s!"{a.url} is not a GitHub release download (files of this repository " ++
-          "are only allowed for its own directories)"))
       let src := root / a.url
       if !(← src.pathExists) || (← src.isDir) then throw (IO.userError s!"{src}: no such file")
       if (← fileSize src) > maxBytes then
-        throw (IO.userError s!"{src}: larger than the limit of {maxBytes} bytes")
+        throw (IO.userError s!"{src}: more than {maxBytes} bytes (the declared size or the limit per asset)")
       IO.FS.writeBinFile tmp (← IO.FS.readBinFile src)
     else fetchUrl cfg a.url tmp maxBytes
-    let bytes ← fileSize tmp
-    if let some n := a.size then
-      if bytes != n then throw (IO.userError s!"{a.url}: {bytes} bytes, expected size {n}")
+    checkSize tmp
     let h ← sha256File tmp
     if h != a.sha256 then
       throw (IO.userError s!"{a.url}: SHA-256 {h}, expected {a.sha256}")
