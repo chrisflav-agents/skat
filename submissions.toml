@@ -22,3 +22,13 @@ path = "examples/house"
 [[submission]]
 name = "random-python"
 path = "examples/random-python"
+
+[[submission]]
+name = "faustregel"
+repo = "https://github.com/phaleanopsis/faustregel"
+rev = "eb78886305ef879f63c3dc689cfab3b1450bc53a"
+
+[[submission]]
+name = "stammtisch"
+repo = "https://github.com/phaleanopsis/stammtisch"
+rev = "6b463c8ab9d6f842ea6e7f61e9c604881043cb74"
