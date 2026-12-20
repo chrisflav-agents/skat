@@ -15,9 +15,10 @@ build = "cargo build --release"
 run = "target/release/my-engine"
 ```
 
-and optionally `code` (what counts for the code size) and, for the sandbox,
-`image` (a base image of the allow-list), `dockerfile` and `context` (see
-`Skat.League.Sandbox`).
+and optionally `code` (what counts for the code size), `assets` (files of
+GitHub releases pinned by SHA-256, see `Skat.League.Assets`) and, for the
+sandbox, `image` (a base image of the allow-list), `dockerfile` and `context`
+(see `Skat.League.Sandbox`).
 
 The registry `submissions.toml` lists the entries of the leaderboard, either
 remote repositories pinned to a commit or directories of this repository:
@@ -34,8 +35,8 @@ path = "examples/reference-solver"
 ```
 
 Both files are read with a small TOML subset parser: `key = value` lines with
-strings, integers, booleans and arrays of strings (possibly over several
-lines), `[[table]]` headers and `#` comments.
+strings, integers, booleans, arrays of strings or of inline tables (possibly
+over several lines), `[[table]]` headers and `#` comments.
 -/
 
 namespace Skat.League
@@ -47,6 +48,8 @@ inductive TomlValue where
   | int (n : Int)
   | bool (b : Bool)
   | arr (xs : Array String)
+  /-- An array of inline tables (`[{ k = v, ... }, ...]`) of strings, integers and booleans. -/
+  | tables (ts : Array (Array (String × TomlValue)))
 deriving Inhabited, Repr
 
 abbrev TomlTable := Array (String × TomlValue)
@@ -105,6 +108,48 @@ private def skipWs : List Char → List Char
   | c :: rest => if c == ' ' || c == '\t' || c == '\n' || c == '\r' then skipWs rest else c :: rest
   | [] => []
 
+/-- A bare word: up to white space, `,`, `}`, `]` or `=`. -/
+private def bareWord (cs : List Char) : String × List Char :=
+  let stop (c : Char) := c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',' || c == '}' ||
+    c == ']' || c == '='
+  (String.ofList (cs.takeWhile (!stop ·)), cs.dropWhile (!stop ·))
+
+private def scalarOf (t : String) : Except String TomlValue :=
+  if t == "true" then pure (.bool true)
+  else if t == "false" then pure (.bool false)
+  else match t.toInt? with
+    | some n => pure (.int n)
+    | none => throw s!"unsupported value: {t}"
+
+/-- An inline table `{ key = value, ... }` of strings, integers and booleans. -/
+private def parseInlineTable (cs : List Char) : Except String (TomlTable × List Char) := do
+  let '{' :: cs := cs | throw "expected {"
+  let mut cs := skipWs cs
+  let mut t : TomlTable := #[]
+  if let '}' :: rest := cs then return (t, rest)
+  let mut fuel := cs.length + 1
+  while fuel > 0 do
+    fuel := fuel - 1
+    let (key, rest) := bareWord cs
+    if key.isEmpty || !key.all (fun c => c.isAlphanum || c == '_' || c == '-') then
+      throw "expected a key in an inline table"
+    if t.any (·.1 == key) then throw s!"duplicate key {key} in an inline table"
+    let '=' :: rest := skipWs rest | throw s!"expected = after {key}"
+    let rest := skipWs rest
+    let (v, rest) ← match rest with
+      | '"' :: _ => do
+        let (s, rest) ← parseString rest
+        pure (TomlValue.str s, rest)
+      | _ => do
+        let (w, rest) := bareWord rest
+        pure (← scalarOf w, rest)
+    t := t.push (key, v)
+    match skipWs rest with
+    | ',' :: rest => cs := skipWs rest
+    | '}' :: rest => return (t, rest)
+    | _ => throw "expected , or } in an inline table"
+  throw "bad inline table"
+
 private def parseValue (src : String) : Except String TomlValue := do
   let cs := skipWs src.toList
   match cs with
@@ -114,6 +159,7 @@ private def parseValue (src : String) : Except String TomlValue := do
     return .str s
   | '[' :: rest =>
     let mut xs := #[]
+    let mut ts := #[]
     let mut cs := skipWs rest
     let mut fuel := cs.length + 1
     while fuel > 0 do
@@ -121,23 +167,22 @@ private def parseValue (src : String) : Except String TomlValue := do
       match cs with
       | ']' :: tail =>
         if !(skipWs tail).isEmpty then throw s!"unexpected text after array: {src}"
-        return .arr xs
+        if !xs.isEmpty && !ts.isEmpty then throw s!"an array of strings and tables: {src}"
+        return if ts.isEmpty then .arr xs else .tables ts
+      | '{' :: _ =>
+        let (t, tail) ← parseInlineTable cs
+        ts := ts.push t
+        cs := skipWs tail
       | _ =>
         let (s, tail) ← parseString cs
         xs := xs.push s
         cs := skipWs tail
-        match cs with
-        | ',' :: tail => cs := skipWs tail
-        | ']' :: _ => pure ()
-        | _ => throw s!"expected , or ] in array: {src}"
+      match cs with
+      | ',' :: tail => cs := skipWs tail
+      | ']' :: _ => pure ()
+      | _ => throw s!"expected , or ] in array: {src}"
     throw s!"bad array: {src}"
-  | _ =>
-    let t := String.ofList cs |>.trimAscii.toString
-    if t == "true" then return .bool true
-    if t == "false" then return .bool false
-    match t.toInt? with
-    | some n => return .int n
-    | none => throw s!"unsupported value: {t}"
+  | _ => scalarOf (String.ofList cs |>.trimAscii.toString)
 
 /-- Parse a document of the TOML subset. -/
 def parseToml (text : String) : Except String TomlDoc := do
@@ -195,6 +240,108 @@ def checkName (where_ name : String) : Except String Unit :=
   unless validName name do
     throw s!"{where_}: invalid name {name.quote} (letters, digits, '.', '_' and '-', starting with a letter or digit)"
 
+/-! ## Assets -/
+
+/--
+A file of a GitHub release that the harness puts into the submission directory
+before the build (trained weights, opening books): `path` relative to the
+submission directory, `url` a release download (or, for directories of this
+repository, a file of this repository relative to its root), `sha256` its
+SHA-256 and optionally `size` its size in bytes.
+-/
+structure Asset where
+  path : String
+  url : String
+  sha256 : String
+  size : Option Nat := none
+deriving Inhabited, Repr, BEq
+
+/-- Caps on the assets of a submission. -/
+structure AssetLimits where
+  /-- Bytes per file. -/
+  maxFileBytes : Nat := 100 * 1024 * 1024
+  /-- Bytes of all assets of a submission. -/
+  maxTotalBytes : Nat := 200 * 1024 * 1024
+  /-- Number of assets of a submission. -/
+  maxCount : Nat := 32
+deriving Inhabited, Repr
+
+/-- A part of an asset path or release URL: letters, digits, `.`, `_`, `-`, `+`, but not `.` or `..`. -/
+def validPathPart (s : String) : Bool :=
+  !s.isEmpty && s != "." && s != ".." && s.length ≤ 255 &&
+    s.all fun c => c.isAlphanum || c == '.' || c == '_' || c == '-' || c == '+'
+
+/--
+Is `p` a plain relative path: parts of `validPathPart` separated by single `/`,
+none of them `.git`? (No absolute path, no `..`, no empty part.)
+-/
+def validAssetPath (p : String) : Bool :=
+  p.length ≤ 1024 && (p.splitOn "/").all fun part => validPathPart part && part.toLower != ".git"
+
+/-- Is this `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>`? -/
+def isReleaseUrl (url : String) : Bool :=
+  let ok (s : String) := !s.isEmpty && s.all fun c => c.isAlphanum || c == '-' || c == '_' || c == '.'
+  match (url.dropPrefix? "https://github.com/").map (·.toString.splitOn "/") with
+  | some [owner, repo, "releases", "download", tag, file] =>
+    ok owner && validPathPart repo && validPathPart tag && validPathPart file
+  | _ => false
+
+/-- Is the source of an asset a file of this repository (allowed for its own directories only)? -/
+def Asset.isLocalSource (a : Asset) : Bool := !isReleaseUrl a.url
+
+private def isHex64 (s : String) : Bool :=
+  s.length == 64 && s.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
+
+/-- Read and check one entry of `assets`. -/
+def parseAsset (limits : AssetLimits) (i : Nat) (t : TomlTable) : Except String Asset := do
+  let where_ := s!"assets[{i}]"
+  for (k, _) in t do
+    unless ["path", "url", "sha256", "size"].contains k do throw s!"{where_}: unknown key {k}"
+  let some path := t.str? "path" | throw s!"{where_}: missing string path"
+  let some url := t.str? "url" | throw s!"{where_}: missing string url"
+  let some sha := t.str? "sha256" | throw s!"{where_}: missing string sha256 (the SHA-256 of the file)"
+  unless validAssetPath path do
+    throw (s!"{where_}: invalid path {path.quote} (relative, inside the submission directory: parts of " ++
+      "letters, digits, '.', '_', '-' and '+' separated by '/', no '.', '..' or '.git')")
+  unless isReleaseUrl url || validAssetPath url do
+    throw (s!"{where_}: url {url.quote} is not a GitHub release download " ++
+      "(https://github.com/<owner>/<repo>/releases/download/<tag>/<file>)")
+  let sha := sha.toLower
+  unless isHex64 sha do throw s!"{where_}: sha256 must be 64 hex digits"
+  let size : Option Nat ← match t.get? "size" with
+    | none => pure none
+    | some (.int n) =>
+      if n < 0 then throw s!"{where_}: negative size"
+      else if n.toNat > limits.maxFileBytes then
+        throw s!"{where_}: size {n} is over the limit of {limits.maxFileBytes} bytes per asset"
+      else pure (some n.toNat)
+    | some _ => throw s!"{where_}: size must be an integer (bytes)"
+  return { path, url, sha256 := sha, size }
+
+/--
+Read and check `assets`: valid entries, unique paths, none inside another, at
+most `maxCount`, declared sizes within the caps.
+-/
+def parseAssets (limits : AssetLimits) (v : Option TomlValue) : Except String (Array Asset) := do
+  let ts ← match v with
+    | none => pure #[]
+    | some (.tables ts) => pure ts
+    | some (.arr #[]) => pure #[]
+    | some _ => throw "assets must be an array of inline tables { path = ..., url = ..., sha256 = ... }"
+  if ts.size > limits.maxCount then throw s!"more than {limits.maxCount} assets"
+  let mut out : Array Asset := #[]
+  for t in ts do
+    let a ← parseAsset limits out.size t
+    for b in out do
+      if a.path == b.path then throw s!"assets: duplicate path {a.path}"
+      if a.path.startsWith (b.path ++ "/") || b.path.startsWith (a.path ++ "/") then
+        throw s!"assets: {a.path} and {b.path} overlap"
+    out := out.push a
+  let declared := out.foldl (fun n a => n + a.size.getD 0) 0
+  if declared > limits.maxTotalBytes then
+    throw s!"assets: {declared} bytes in total, over the limit of {limits.maxTotalBytes}"
+  return out
+
 structure Manifest where
   name : String
   author : String
@@ -212,9 +359,11 @@ structure Manifest where
   dockerfile : Option String := none
   /-- Build context of the image, relative to the submission directory (default `.`). -/
   context : String := "."
+  /-- Files of GitHub releases put into the directory before the build. -/
+  assets : Array Asset := #[]
 deriving Inhabited
 
-def Manifest.parse (text : String) : Except String Manifest := do
+def Manifest.parse (text : String) (limits : AssetLimits := {}) : Except String Manifest := do
   let doc ← parseToml text
   let t := doc.top
   let req (k : String) : Except String String :=
@@ -230,7 +379,8 @@ def Manifest.parse (text : String) : Except String Manifest := do
     | none => throw "skat-submission.toml: missing protocol"
   let name ← req "name"
   checkName "skat-submission.toml" name
-  return { name, author := ← req "author", language := ← req "language"
+  let assets ← (parseAssets limits (t.get? "assets")).mapError ("skat-submission.toml: " ++ ·)
+  return { assets, name, author := ← req "author", language := ← req "language"
            protocol, capabilities := ← reqs "capabilities", games := ← reqs "games"
            build := t.str? "build", run := ← req "run", code := (t.strs? "code").getD #["."]
            image := t.str? "image", dockerfile := t.str? "dockerfile"
@@ -248,10 +398,10 @@ def checkRegistryName (registryName : Option String) (m : Manifest) : Except Str
 
 def manifestFile : String := "skat-submission.toml"
 
-def loadManifest (dir : System.FilePath) : IO Manifest := do
+def loadManifest (dir : System.FilePath) (limits : AssetLimits := {}) : IO Manifest := do
   let path := dir / manifestFile
   unless ← path.pathExists do throw (IO.userError s!"{path} not found")
-  match Manifest.parse (← IO.FS.readFile path) with
+  match Manifest.parse (← IO.FS.readFile path) limits with
   | .ok m => return m
   | .error e => throw (IO.userError s!"{path}: {e}")
 
