@@ -2,6 +2,7 @@ import Skat
 import Skat.League.Manifest
 import Skat.League.Client
 import Skat.League.Site
+import Skat.League.Tournament
 
 open Skat Skat.Solver
 
@@ -768,6 +769,159 @@ def testSite : TestM Unit := do
   check "site: peak memory" (has index ">176<")
   check "site: code size" (has house "lines")
 
+section Ratings
+open Skat.League Skat.League.Rating Skat.League.Tournament
+
+def near (x y : Float) (eps : Float := 1e-6) : Bool := (x - y).abs < eps
+
+def testRatings : TestM Unit := do
+  let x := (solve #[#[2.0, 1.0], #[1.0, 3.0]] #[3.0, 5.0]).getD #[]
+  check "rating: solve" (x.size == 2 && near x[0]! 0.8 && near x[1]! 1.4)
+  check "rating: singular" (solve #[#[1.0, 2.0], #[2.0, 4.0]] #[1.0, 2.0]).isNone
+  -- consistent pair means are recovered exactly
+  let r := fit 3 #[{ i := 1, j := 0, n := 10, mean := 5.0 }, { i := 2, j := 0, n := 10, mean := -3.0 },
+    { i := 2, j := 1, n := 10, mean := -8.0 }]
+  check "rating: exact fit" (r.size == 3 && near (r[0]!.getD 1) 0 && near (r[1]!.getD 0) 5 && near (r[2]!.getD 0) (-3))
+  -- inconsistent means: least squares, weighted by deals
+  let r := fit 3 #[{ i := 1, j := 0, n := 1, mean := 3.0 }, { i := 2, j := 0, n := 1, mean := 0.0 },
+    { i := 2, j := 1, n := 1, mean := 0.0 }]
+  check "rating: least squares" (near (r[1]!.getD 0) 2 && near (r[2]!.getD 0) 1) s!"{repr r}"
+  let r := fit 3 #[{ i := 1, j := 0, n := 4, mean := 2.5 }]
+  check "rating: unconnected participants have none" (near (r[1]!.getD 0) 2.5 && r[2]!.isNone)
+  -- with the house agent as the only opponent the rating is the mean difference
+  let ds := #[3.0, -1.0, 4.0, 1.0, -5.0, 9.0, 2.0, 6.0]
+  let st : Stratum := { deals := 8, pairs := #[(1, 0, ds)] }
+  let rated := rate 2 #[st] 500 7
+  let some a := rated[1]! | check "rating: rated" false
+  check "rating: mean against the reference" (near a.rating (mean ds))
+  check "rating: interval around the rating" (a.lo ≤ a.rating && a.rating ≤ a.hi && a.lo < a.hi)
+  check "rating: bootstrap s.e. near the analytic one" ((a.stderr - stdError ds).abs < 0.3 * stdError ds)
+    s!"{a.stderr} vs {stdError ds}"
+  check "rating: bootstrap is seeded" ((repr (rate 2 #[st] 500 7)).pretty == (repr rated).pretty)
+  check "rating: another seed, another bootstrap" ((repr (rate 2 #[st] 500 8)).pretty != (repr rated).pretty)
+  let flat := rate 2 #[{ deals := 3, pairs := #[(1, 0, #[2.0, 2.0, 2.0])] }] 100 1
+  check "rating: no spread, no uncertainty" (flat[1]!.any fun r => near r.stderr 0 && near r.lo 2 && near r.hi 2)
+  check "rating: quantile" (quantile #[1.0, 2.0, 3.0, 4.0] 0.5 == 2.0 && quantile #[1.0, 2.0, 3.0, 4.0] 0.975 == 4.0)
+  check "deals for a target s.e." (dealsFor 30.0 2.0 10 1000 == 225 && dealsFor 30.0 0.5 10 1000 == 1000
+    && dealsFor 3.0 2.0 10 1000 == 10 && dealsFor 0.0 2.0 10 1000 == 10)
+  check "typical gap" (near (typicalGap #[0.0, 10.0, 4.0, 5.0]) 4.0 && near (typicalGap #[1.0]) 0.0)
+  -- the bigger the spread, the more deals
+  let prev (sd gap : Float) : Lean.Json := Lean.Json.mkObj [("kind", "tournament"),
+    ("tournament", Lean.Json.mkObj [("leagues", Lean.Json.mkObj [("full", Lean.Json.mkObj [
+      ("pairs", Lean.Json.arr #[Lean.Json.mkObj [("deals", Lean.toJson (100 : Nat)), ("sd", Lean.toJson sd)]]),
+      ("ratings", Lean.Json.arr #[Lean.Json.mkObj [("rating", Lean.toJson (0.0 : Float))],
+        Lean.Json.mkObj [("rating", Lean.toJson gap)]]), ("deal_seconds", Lean.toJson (10.0 : Float))])])])]
+  let dealsIn (p : Lean.Json) : Nat := natOf (Tournament.get p ["deals", "full"])
+  let p := plan {} #["full"] #["suit"] 2 (prev 40.0 20.0)
+  check "plan: deals from the spread and the gap" (dealsIn p == 64) p.compress
+  check "plan: at least min-deals" (dealsIn (plan {} #["full"] #[] 2 (prev 4.0 20.0)) == 30)
+  check "plan: without history the default" (dealsIn (plan {} #["full"] #[] 2 .null) == 100)
+  check "plan: a fixed target" (dealsIn (plan { targetSe := some 4.0 } #["full"] #[] 2 (prev 40.0 20.0)) == 100)
+  let big := plan { maxShards := 2 } #["full"] #[] 40 (prev 40.0 20.0)
+  check "plan: fewer deals to fit the shards" (natOf (Tournament.get big ["shards"]) == 2 &&
+    dealsIn big < 64 && Tournament.get big ["capped"] == .bool true) big.compress
+  -- histograms of answer times add up across shards
+  let xs := #[120000, 250000, 250000, 3000000, 90000000]
+  let h := Histogram.ofTimes xs
+  let h2 := (Histogram.ofTimes (xs.extract 0 2)).merge (Histogram.ofTimes (xs.extract 2 5))
+  check "histogram: merge" (h.json.compress == (Histogram.ofJson h2.json).json.compress)
+  check "histogram: median within 6%" ((h.quantile 0.5 - 0.25).abs < 0.015 && h.count == 5)
+end Ratings
+
+section Shards
+open Skat.League Skat.League.Tournament
+open Lean (Json)
+
+/-- A submission of the fake tournament, as a shard reports it. -/
+def fakeSub (name : String) (caps games : Array String) (k : Nat := 0) : Json :=
+  Json.mkObj [("name", Json.str name), ("capabilities", Lean.toJson caps), ("games", Lean.toJson games),
+    ("peak_memory_kb", Lean.toJson (1000 : Nat)), ("oom_kills", Lean.toJson (0 : Nat)),
+    ("failures", Lean.toJson (if k == 0 then 1 else 0)),
+    ("leagues", Json.mkObj (matchLeagues.toList.map fun l =>
+      (l, ({ invalid := if k == 0 then 1 else 0 } : LeagueCounters).json)))]
+
+def fakeSettings : Settings :=
+  { leagues := #["open", "play", "full"], games := #["suit", "null"]
+    deals := #[("play", 7), ("full", 5)], seed := 3, chunk := 3, boot := 200 }
+
+/--
+Shard `k` of `n` of a fake tournament: made-up but deterministic points per deal; the
+counters of the submissions are all in shard 0.
+-/
+def fakeShard (k n : Nat) (subs : Array Json) : Json :=
+  let subs := subs.map fun s => if k == 0 then s else
+    s.setObjVal! "failures" (Lean.toJson (0 : Nat)) |>.setObjVal! "leagues"
+      (Json.mkObj (matchLeagues.toList.map fun l => (l, ({} : LeagueCounters).json)))
+  let hellos := subs.filterMap fun s => (helloOf s).map (strOf (Tournament.get s ["name"]), ·)
+  let js := shardJobs (jobs fakeSettings hellos) k n
+  let outs := js.map fun j =>
+    let deals := (List.range (j.hi - j.lo)).toArray.map fun d =>
+      let i := j.lo + d
+      let h := (fnv s!"{j.key}/{i}").toNat
+      ({ i, aPoints := Int.ofNat (h % 400) - 150, bPoints := Int.ofNat (h / 400 % 300) - 100
+         aSeats := 9, bSeats := 9, passed := h % 2
+         aDeclared := #[("suit", 1, h % 2, 24)] } : DealOut)
+    ({ job := j, deals, openResult := Json.mkObj [("summary", Json.mkObj [("correct", Lean.toJson (3 : Nat))])]
+       seconds := 1.5 } : JobOut)
+  Json.mkObj [("kind", Json.str "tournament-shard"), ("shard", Lean.toJson k), ("shards", Lean.toJson n),
+    ("protocol", Lean.toJson (1 : Nat)), ("lean", Json.str "v"), ("date", Json.str s!"2026-12-20T00:0{k}:00Z"),
+    ("commit", Json.str "abc"), ("config", Json.mkObj fakeSettings.json), ("submissions", Json.arr subs),
+    ("jobs", Json.arr (outs.map (·.json)))]
+
+def testShards : TestM Unit := do
+  let subs := #[fakeSub "alpha" #["solve", "bidding", "play"] #["suit", "grand", "null"],
+    fakeSub "beta" #["play"] #["suit"], fakeSub "gamma" #["bidding", "play"] #["null", "suit"]]
+  let all := jobs fakeSettings (subs.filterMap fun s => (helloOf s).map (strOf (Tournament.get s ["name"]), ·))
+  -- open: alpha; play: 4 participants, suit 6 pairs, null 3 pairs (beta plays suit only), 3 jobs
+  -- each; full: house, alpha, gamma: 3 pairs, 2 jobs each
+  check "tournament: jobs" (all.size == 1 + (6 + 3) * 3 + 3 * 2) s!"{all.size}"
+  check "tournament: shards split the jobs" ((shardJobs all 0 4).size + (shardJobs all 1 4).size +
+    (shardJobs all 2 4).size + (shardJobs all 3 4).size == all.size)
+  check "tournament: the deals depend on the seed, league, game type and index only"
+    (dealSeed 3 "play" "suit" 5 == dealSeed 3 "play" "suit" 5 && dealSeed 3 "play" "suit" 5 != dealSeed 3 "play" "suit" 6
+     && dealSeed 3 "play" "suit" 5 != dealSeed 4 "play" "suit" 5 && dealSeed 3 "play" "suit" 5 < 2 ^ 28)
+  let one := merge #[fakeShard 0 1 subs]
+  let three := merge #[fakeShard 2 3 subs, fakeShard 0 3 subs, fakeShard 1 3 subs]
+  let strip (r : Except String Json) : String := match r with
+    | .ok j => (j.setObjVal! "config" .null |>.setObjVal! "date" .null).compress
+    | .error e => s!"error {e}"
+  check "tournament: merging is independent of the shards" (strip one == strip three) (strip three)
+  check "tournament: and of their order"
+    (strip three == strip (merge #[fakeShard 1 3 subs, fakeShard 2 3 subs, fakeShard 0 3 subs]))
+  check "tournament: a missing shard" (match merge #[fakeShard 0 3 subs, fakeShard 1 3 subs] with
+    | .error _ => true | .ok _ => false)
+  check "tournament: a shard twice" (match merge #[fakeShard 0 2 subs, fakeShard 0 2 subs] with
+    | .error _ => true | .ok _ => false)
+  let dropped := (fakeShard 0 1 subs).setObjVal! "jobs"
+    (Json.arr ((arrOf (Tournament.get (fakeShard 0 1 subs) ["jobs"])).extract 1 1000))
+  check "tournament: a missing job" (match merge #[dropped] with | .error _ => true | .ok _ => false)
+  let .ok res := one | check "tournament: merge" false (strip one)
+  let play := Tournament.get res ["tournament", "leagues", "play"]
+  check "tournament: participants" (Tournament.get play ["participants"] ==
+    Lean.toJson #["house agent", "alpha", "beta", "gamma"])
+  check "tournament: ratings of everyone" ((arrOf (Tournament.get play ["ratings"])).size == 4)
+  check "tournament: ratings per game type" ((arrOf (Tournament.get play ["by_game", "null"])).size == 3)
+  check "tournament: every pair" ((arrOf (Tournament.get play ["pairs"])).size == 6)
+  let alpha := (arrOf (Tournament.get res ["submissions"]))[0]!
+  check "tournament: counters summed over the shards" (natOf (Tournament.get alpha ["failures"]) == 1 &&
+    natOf (Tournament.get alpha ["leagues", "play", "invalid"]) == 1)
+  check "tournament: the open league" (Tournament.get alpha ["leagues", "open", "summary", "correct"] == Lean.toJson (3 : Nat))
+  check "tournament: against the house agent as in skat-league run"
+    (natOf (Tournament.get alpha ["leagues", "play", "deals"]) == 14 &&
+     natOf (Tournament.get alpha ["leagues", "full", "diff", "n"]) == 5 &&
+     natOf (Tournament.get alpha ["leagues", "full", "by_game", "suit", "declared"]) == 5)
+  -- a submission that failed in one shard is out of the tournament
+  let broken := (fakeShard 1 3 subs).setObjVal! "submissions" (Json.arr (subs.modify 1 fun s =>
+    s.setObjVal! "error" (Json.str "build failed")))
+  let survivors := subs.filter fun s => Tournament.get s ["name"] != Json.str "beta"
+  let mixed := merge #[fakeShard 0 3 survivors |>.setObjVal! "submissions" (Json.arr subs), broken,
+    fakeShard 2 3 survivors |>.setObjVal! "submissions" (Json.arr subs)]
+  check "tournament: a submission that failed in a shard" (match mixed with
+    | .ok r => (arrOf (Tournament.get r ["tournament", "leagues", "play", "ratings"])).size == 3 &&
+        Tournament.get ((arrOf (Tournament.get r ["submissions"]))[1]!) ["error"] == Json.str "build failed"
+    | .error _ => false) (strip mixed)
+end Shards
+
 def main : IO UInt32 := do
   let ((), t) ← (do
     testRules
@@ -784,6 +938,8 @@ def main : IO UInt32 := do
     testCodeSize
     testClient
     testSandbox
-    testSite).run {}
+    testSite
+    testRatings
+    testShards).run {}
   IO.println s!"{t.passed} passed, {t.failed} failed"
   return if t.failed == 0 then 0 else 1
