@@ -149,6 +149,9 @@ jobs:
           cat volume.log
           grep -q "VOLUME is not allowed" volume.log
 
+      - name: The pinned frontend wins over syntax directives
+        run: tests/frontend-pin/test.sh
+
       - name: Out-of-memory kills are enforced and reported
         run: |
           .lake/build/bin/skat-league run --sandbox docker --quiet --memory-mb 256 \

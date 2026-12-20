@@ -146,9 +146,12 @@ any runtime with Docker's command line works, `--docker podman`):
 - **Build**: the base images are pinned by digest (`name:tag@sha256:...`), the Lean image checks
   the elan binary of a fixed release against its SHA-256, and the results record the id of each
   image and its base. An image that declares a `VOLUME` is refused (Docker would mount a
-  writable volume despite `--read-only`), as is a Dockerfile that picks its own BuildKit
-  frontend (a `syntax` directive as a `#` or `//` comment on any line, also after a byte order
-  mark or a `#!` line, or a Dockerfile that starts with `{`, BuildKit's JSON form). Containers are removed with their volumes (`docker rm -f -v`).
+  writable volume despite `--read-only`). Every build runs BuildKit's Dockerfile frontend
+  pinned by digest (`--build-arg BUILDKIT_SYNTAX=docker/dockerfile:1@sha256:...`), which wins
+  over a `syntax` directive. A Dockerfile that tries to pick its own frontend is refused as well:
+  any `#` or `//` comment before the first instruction that mentions `syntax` (in any case), or
+  a Dockerfile whose first line that is neither blank nor a comment starts with `{` (BuildKit's
+  JSON form); white space includes all of Unicode's and the byte order mark. Containers are removed with their volumes (`docker rm -f -v`).
 - **Limits**: 1 CPU, 2 GiB of memory without swap, 256 processes and threads per container
   (`--cpus`, `--memory-mb`, `--pids`). A program over the memory limit is killed by the kernel;
   the harness reports the out-of-memory kill (`oom_kills`), its answer counts as failed and the

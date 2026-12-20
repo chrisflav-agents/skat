@@ -1,0 +1,2 @@
+#!/usr/bin/env docker
+{"syntax": "example.invalid/no-such-frontend:1"}
