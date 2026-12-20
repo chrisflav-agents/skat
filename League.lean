@@ -716,9 +716,10 @@ def conformanceCmd (o : Options) : IO UInt32 := do
 /--
 Build and start an engine of `play`: `builtin:house`, `path:DIR` or a registry name.
 Registry entries run in containers unless `--sandbox none`, directories as local
-processes unless `--sandbox docker`, as for `run`.
+processes unless `--sandbox docker`, as for `run`. Its processes are added to
+`aborts` before they start.
 -/
-def playEngine (o : Options) (spec : String) : IO Play.Engine := do
+def playEngine (o : Options) (aborts : Play.Aborts) (spec : String) : IO Play.Engine := do
   if spec == "builtin:house" then return .builtin "house agent" AI.houseAgent
   if spec.startsWith "builtin:" then throw (IO.userError s!"unknown built-in engine {spec}; there is builtin:house")
   let ts ← if spec.startsWith "path:" then
@@ -731,11 +732,16 @@ def playEngine (o : Options) (spec : String) : IO Play.Engine := do
   IO.eprintln s!"== {m.name} ({t.dir}, sandbox {o.sandbox.get!})"
   let (cmd, _) ← prepare o m t
   let stats ← Stats.new
-  let (c, hello) ← Client.start "main" cmd o.cfg.limits stats
+  let c ← Client.new "main" cmd o.cfg.limits stats
+  aborts.add c.abort
+  let hello ← c.connect
   let _ ← c.close
   match hello with
   | .error e => throw (IO.userError s!"{m.name}: handshake failed: {e}")
-  | .ok hello => return .submission m.name (← Submission.new cmd o.cfg.limits stats) hello
+  | .ok hello =>
+    let sub ← Submission.new cmd o.cfg.limits stats
+    aborts.add sub.abortAll
+    return .submission m.name sub hello
 
 /-- Open `url` in the browser of the desktop; a failure is only reported. -/
 def openBrowser (url : String) : IO Unit := do
@@ -745,32 +751,38 @@ def openBrowser (url : String) : IO Unit := do
     let _ ← IO.asTask (prio := .dedicated) child.wait
   catch _ => IO.eprintln s!"could not start {cmd}: open the URL yourself"
 
-def playCmd (o : Options) : IO UInt32 := do
-  let specs := o.engines ++ o.paths.map ("path:" ++ ·)
-  if specs.size > 2 then throw (IO.userError "play: at most two engines")
-  let specs := specs ++ (List.replicate (2 - specs.size) "builtin:house").toArray
-  let engines ← specs.mapM (playEngine o)
+/-- Start the engines and the session, and run it; every process is added to `aborts` first. -/
+def playSession (o : Options) (specs : Array String) (aborts : Play.Aborts) : IO UInt32 := do
+  let engines ← specs.mapM (playEngine o aborts)
   let seed ← if o.seedSet then pure o.cfg.seed else do
     let b ← IO.getRandomBytes 4
     pure (b.toList.foldl (fun acc x => 256 * acc + x.toNat) 0)
   let deals := if o.dealsSet then o.cfg.deals else 0
   let cfg := { o.playCfg with games := o.cfg.games, deals, seed }
   let session ← Play.create cfg engines
+  aborts.add session.abort
   IO.println s!"Play against {" and ".intercalate (engines.map (·.name)).toList} at\n\n  {session.url}\n"
   IO.println "(only this URL with its token is accepted; press Ctrl-C to stop)"
   (← IO.getStdout).flush
   if !o.noOpen then openBrowser session.url
-  let disarm ← session.stopOnSignals
   let summary ← try session.run catch e =>
-    session.abort
+    aborts.abort
     throw e
-  finally disarm
   let names := Play.names engines
   IO.println <| s!"{summary.deals} deal(s); Seeger-Fabian points: " ++
     ", ".intercalate ((names.zip summary.points).toList.map fun (n, p) => s!"{n} {p}")
   if summary.invalid > 0 then
     IO.println s!"{summary.invalid} engine answer(s) were replaced by the house agent's"
   return 0
+
+def playCmd (o : Options) : IO UInt32 := do
+  let specs := o.engines ++ o.paths.map ("path:" ++ ·)
+  if specs.size > 2 then throw (IO.userError "play: at most two engines")
+  let specs := specs ++ (List.replicate (2 - specs.size) "builtin:house").toArray
+  -- armed before the first engine starts: an interrupt during a handshake stops it too
+  let aborts ← Play.Aborts.new
+  let disarm ← aborts.stopOnSignals
+  try playSession o specs aborts finally disarm
 
 def main (args : List String) : IO UInt32 := do
   let (cmd, rest) := match args with

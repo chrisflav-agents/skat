@@ -174,9 +174,11 @@ def seatAgent (s : Submission) (hello : Hello) (tally : Tally) (seed : Nat) (hou
     (bidding play : Bool) (exited : Bool → IO Unit := fun _ => pure ())
     (onInvalid : String → String → IO Unit := fun _ _ => pure ()) : IO Agent := do
   let table ← randomId
-  let (c, _) ← Client.start table s.cmd s.limits s.stats
+  -- registered before the handshake, so that `abortAll` reaches a process that is starting
+  let c ← Client.new table s.cmd s.limits s.stats
   s.clients.modify (·.push c)
   if ← s.aborted.get then c.abort
+  let _ ← c.connect
   remoteAgent c hello tally table seed house bidding play (onEnd := do exited (← c.close)) onInvalid
 
 end Skat.League

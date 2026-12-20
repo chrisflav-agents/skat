@@ -252,6 +252,8 @@ structure Client where
   broken : IO.Ref (Option String)
   lock : Std.Mutex Unit
   closed : IO.Ref Bool
+  /-- Every process started and not yet reaped, for `abort` (`proc` is only the current one). -/
+  live : IO.Ref (Array Proc)
 
 namespace Client
 
@@ -286,8 +288,16 @@ private def terminate (c : Client) (p : Proc) : IO Bool := do
   killProcesses (kids ++ (← markedProcesses p.marker))
   let _ ← try p.wait catch _ => pure 0
   let oom ← try p.cleanup catch _ => pure false
+  c.live.modify (·.filter (·.marker != p.marker))
   if oom then c.stats.oomKills.modify (· + 1)
   return oom
+
+/-- `SIGKILL` to the group of a process, its descendants and every process with its marker. -/
+private def kill (p : Proc) : IO Unit := do
+  let kids ← descendants p.pid
+  try p.signal true catch _ => pure ()
+  killProcesses (kids ++ (← markedProcesses p.marker))
+  let _ ← try p.cleanup catch _ => pure false
 
 /-- Stop the running process, if any; whether it had been killed for running out of memory. -/
 private def stop (c : Client) : IO Bool := do
@@ -323,7 +333,7 @@ private def spawnContainer (c : Client) (ct : Container) (marker : String) : IO 
   return { stdin, stdout := child.stdout, pid := child.pid, marker, signal
            tryWait := child.tryWait, wait := child.wait, peakKb := containerPeakKb cidfile, cleanup }
 
-private def spawn (c : Client) : IO Proc := do
+private def spawnProc (c : Client) : IO Proc := do
   let marker ← randomId
   if let some ct := c.cmd.container then return ← c.spawnContainer ct marker
   let child ← IO.Process.spawn
@@ -334,6 +344,17 @@ private def spawn (c : Client) : IO Proc := do
   return { stdin, stdout := child.stdout, pid := child.pid, marker
            signal := fun force => child.kill force, tryWait := child.tryWait, wait := child.wait
            peakKb := peakMemoryKb child.pid, cleanup := pure false }
+
+/--
+Start the program and add it to `live`. A client that was aborted meanwhile
+kills it at once (`abort` sets `closed` before it looks at `live`, so one of the
+two sees the other).
+-/
+private def spawn (c : Client) : IO Proc := do
+  let p ← c.spawnProc
+  c.live.modify (·.push p)
+  if ← c.closed.get then kill p
+  return p
 
 /--
 Write a line and read the answer line, giving up after `ms` milliseconds (the
@@ -395,16 +416,23 @@ private def ensure (c : Client) : IO (Except String Proc) := do
     if (← c.hello.get).isNone then c.hello.set (some h)
     return .ok p
 
+/-- A client of a submission that is not started yet; `stats` collects its counters. -/
+def new (label : String) (cmd : Command) (limits : Limits) (stats : Stats) : IO Client :=
+  return { label, cmd, limits, stats, proc := ← IO.mkRef none, hello := ← IO.mkRef none
+           nextId := ← IO.mkRef 1, restarts := ← IO.mkRef 0, broken := ← IO.mkRef none
+           lock := ← Std.Mutex.new (), closed := ← IO.mkRef false, live := ← IO.mkRef #[] }
+
+/-- Start the process of a new client and perform the handshake. -/
+def connect (c : Client) : IO (Except String Hello) := do
+  match ← c.lock.atomically c.ensure with
+  | .ok _ => return .ok (← c.hello.get).get!
+  | .error e => return .error e
+
 /-- Start a submission and perform the handshake; `stats` collects its counters. -/
 def start (label : String) (cmd : Command) (limits : Limits) (stats : Stats) :
     IO (Client × Except String Hello) := do
-  let c : Client :=
-    { label, cmd, limits, stats, proc := ← IO.mkRef none, hello := ← IO.mkRef none
-      nextId := ← IO.mkRef 1, restarts := ← IO.mkRef 0, broken := ← IO.mkRef none
-      lock := ← Std.Mutex.new (), closed := ← IO.mkRef false }
-  match ← c.lock.atomically c.ensure with
-  | .ok _ => return (c, .ok (← c.hello.get).get!)
-  | .error e => return (c, .error e)
+  let c ← new label cmd limits stats
+  return (c, ← c.connect)
 
 /-- Send a notification (no answer expected); a program that does not take it is stopped. -/
 def notify (c : Client) (j : Json) : IO Unit := c.lock.atomically do
@@ -467,19 +495,17 @@ def close (c : Client) : IO Bool := c.lock.atomically do
   return exited
 
 /--
-Kill the running process at once, without the lock (a request may hold it
-while it waits for a hung program): `SIGKILL` to its group, its descendants and
-every process with its marker, and the container removed. For a referee that is
-interrupted; the client is closed afterwards.
+Kill every process of the client that is not reaped yet at once, without the
+lock (a request may hold it while it waits for a hung program, `close` while it
+waits for the program to exit): `SIGKILL` to its group, its descendants and
+every process with its marker, and the container removed. This covers a
+process that is being started, in its handshake or being closed; one that is
+started afterwards is killed by `spawn`. For a referee that is interrupted; the
+client is closed afterwards.
 -/
 def abort (c : Client) : IO Unit := do
   c.closed.set true
-  let some p ← c.proc.get | return
-  c.proc.set none
-  let kids ← descendants p.pid
-  try p.signal true catch _ => pure ()
-  killProcesses (kids ++ (← markedProcesses p.marker))
-  let _ ← try p.cleanup catch _ => pure false
+  for p in ← c.live.get do kill p
 
 end Client
 

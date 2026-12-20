@@ -395,13 +395,34 @@ def Session.abort (s : Session) : IO Unit := do
   s.server.stop
 
 /--
-On `SIGINT` (Ctrl-C) or `SIGTERM`, `abort` the session and exit with 128 plus
-the signal number. The engines run in sessions of their own, so the terminal's
-`SIGINT` reaches the referee only; without this, a hung engine would outlive it.
-Returns the action that removes the handlers again (the program cannot exit
-while they wait).
+What an interrupted referee must stop: the actions of `add` (killing engine
+processes, the session), run by `abort`. An action added after `abort` runs at
+once; `add` registers before it looks at `aborted` and `abort` sets it before
+it looks at the actions, so every action runs (some maybe twice).
 -/
-def Session.stopOnSignals (s : Session) : IO (IO Unit) := do
+structure Aborts where
+  aborted : IO.Ref Bool
+  actions : IO.Ref (Array (IO Unit))
+
+def Aborts.new : IO Aborts := return { aborted := ← IO.mkRef false, actions := ← IO.mkRef #[] }
+
+def Aborts.add (a : Aborts) (act : IO Unit) : IO Unit := do
+  a.actions.modify (·.push act)
+  if ← a.aborted.get then try act catch _ => pure ()
+
+def Aborts.abort (a : Aborts) : IO Unit := do
+  a.aborted.set true
+  for act in ← a.actions.get do try act catch _ => pure ()
+
+/--
+On `SIGINT` (Ctrl-C) or `SIGTERM`, `abort` and exit with 128 plus the signal
+number. The engines run in sessions of their own, so the terminal's `SIGINT`
+reaches the referee only; without this, a hung engine would outlive it. Armed
+before the first engine starts, so that an interrupt during a handshake or the
+start of a container stops it too. Returns the action that removes the handlers
+again (the program cannot exit while they wait).
+-/
+def Aborts.stopOnSignals (a : Aborts) : IO (IO Unit) := do
   let signals ← [2, 15].mapM fun (n : Int32) => Std.Internal.UV.Signal.mk n false
   let fired : List (Task (Option Nat)) ← signals.mapM fun sig => do
     return (← sig.next).result?.map (sync := true) (·.map Int.toNat)
@@ -410,7 +431,7 @@ def Session.stopOnSignals (s : Session) : IO (IO Unit) := do
   let _ ← IO.asTask (prio := .dedicated) do
     let some n ← IO.waitAny waits | return
     IO.eprintln "interrupted: stopping the engines"
-    s.abort
+    a.abort
     IO.Process.exit (128 + n).toUInt8
   return do
     for sig in signals do sig.stop
