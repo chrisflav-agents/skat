@@ -20,7 +20,7 @@ lake test         # skat-test
 | `skat-test` | the test suite: rules, scoring, the solver against brute force, sampling, games, the protocol |
 | `skat-bench` | solver benchmark; the checksum must not change when the solver is optimized |
 | `skat-eval` | replay and evaluation against ISS game records, export of training data (`scripts/train.py`) |
-| `skat-league` | the harness of the engine leaderboard |
+| `skat-league` | the harness of the engine leaderboard: leagues, conformance, tournaments and their ratings |
 | `skat-site` | the leaderboard website, generated from the harness's results |
 | `reference-solver`, `skat-house` | the leaderboard entries of this repository (`examples/`) |
 
@@ -63,6 +63,18 @@ it never see each other's hands and no process meets a deal twice. The score is 
 Seeger-Fabian points per seat-game, with its standard error. Every result is broken down by game type. For every submission the harness also reports the
 time per decision (median and 95th percentile), the peak resident memory, the number of invalid
 or missing answers, and the code size (non-blank lines and gzip-compressed bytes of the source).
+
+**Tournaments** (`skat-league tournament`, `Skat/League/Tournament.lean`) go further: in every
+match league, every pair of participants (the house agent and the submissions that can enter
+it) plays a duplicate match on the same deals, and every participant gets a **rating**
+(`Skat/League/Rating.lean`): points per seat-game better than the house agent, fitted by least
+squares to all pairwise per-deal differences (the score-difference form of Bradley–Terry), with a
+95% interval from a seeded bootstrap over deals. Ratings are reported per league and per game
+type, with a head-to-head table of every pair; deal `i` depends on the seed, league, game type
+and `i` only, so a tournament is reproducible and can be split into shards that are merged
+afterwards with the same results. The number of deals follows from the spread of the results
+and the gaps between the ratings of the previous tournament (`skat-league plan`). The methods
+page of the website explains the statistics.
 
 The **house agent** (`Skat/AI/House.lean`) bids by rules of thumb and plays by perfect
 information Monte Carlo with 8 worlds per card; it is deterministic for a seed.
@@ -187,15 +199,36 @@ website from the results. Remote entries are checked out under `.league/`. Docke
 the sandbox narrows what a submission can do, but a container is not a VM: a disposable machine
 is still the best place to run other people's code.
 
+A tournament runs the same way, in one piece or in shards:
+
+```sh
+.lake/build/bin/skat-league plan --previous last-tournament.json --json plan.json
+.lake/build/bin/skat-league tournament --plan plan.json --json results.json   # all at once
+.lake/build/bin/skat-league tournament --plan plan.json --shard 0/4 --json shards/0.json  # ...
+.lake/build/bin/skat-league merge --shards shards --json results.json --markdown results.md
+```
+
+`--deals N` (or `--deals-play N`, ...) fixes the deals per pair and game type instead of a plan,
+`--chunk` the deals per job and `--boot` the bootstrap replicates; the results are those of
+`run` (every submission against the house agent) plus `tournament` with the ratings, and the
+site shows them on its league pages.
+
 ### CI and security
 
 - **`ci.yml`** (every push and pull request, `contents: read`): build, tests (including the site
-  generator on `tests/site/runs`, the fetch of the published history, the pull request comment (`tests/pr-comment`) and the container path of the harness against the mock
-  `tests/mock-docker/docker`), conformance and a smoke run of the examples, and a job with real
+  generator on `tests/site/runs` and `tests/site/tournaments`, the ratings and the merging of
+  tournament shards, the fetch of the published history, the pull request comment (`tests/pr-comment`) and the container path of the harness against the mock
+  `tests/mock-docker/docker`), conformance and a smoke run of the examples, a check that a tournament in three shards
+  merges to the same results as in one piece, and a job with real
   Docker that runs the examples, `tests/sandbox-probe` and `tests/memory-hog` in the sandbox.
-- **`leaderboard.yml`** (every push to `master`, and by hand): the `league` job runs every
-  registry entry in the sandbox (`contents: read`, no secrets) and uploads the results; the
-  `site` job, which runs no submission code, adds them to the history and builds the site
+- **`leaderboard.yml`** (weekly, every push to `master` that changes more than documentation,
+  which includes the registry, and by hand) runs the tournament: the `plan` job, which runs no
+  submission code, fetches the last tournament from the site and plans the deals and shards
+  (`skat-league plan`); one `league` job per shard (a matrix, at most 345 minutes each, below
+  the 6 hours of GitHub Actions) runs every registry entry in the sandbox (`contents: read`, no
+  secrets) and uploads the raw results of its jobs; the `site` job, which runs no submission
+  code, merges the shards (`skat-league merge` fails if a job is missing), adds the results to
+  the history and builds the site
   (`scripts/fetch_published_runs.sh`, tested by `tests/fetch-runs/test.sh`: a new history starts
   only when dispatched with `fresh-history`, or if the site answers 404 for `data/runs.json` and
   no Leaderboard run has succeeded before; every request carries the run id as a query, so the
@@ -205,7 +238,8 @@ is still the best place to run other people's code.
   `actions/deploy-pages`. The history of results lives on the published site itself
   (`data/runs.json`, `data/runs/*.json`, fetched before every build): CI never needs a token
   that can write to the repository, and every run's JSON stays downloadable. Each run's results
-  are also kept as a workflow artifact for 90 days. Runs never overlap: a run waits for the one in progress. While
+  (and the raw results of every shard, and the plan) are also kept as workflow artifacts for 90
+  days. Runs never overlap: a run waits for the one in progress. While
   one waits, a newer push replaces it (GitHub keeps at most one pending run per concurrency group),
   so that commit is never run on its own; the next run includes its changes anyway.
 - **`submission-pr.yml`** (pull requests that change `submissions.toml`): finds the added and
