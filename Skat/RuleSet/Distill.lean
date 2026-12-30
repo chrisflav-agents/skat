@@ -204,12 +204,14 @@ def Counts.on (c : Counts) : Split → Array Nat
   | .valid => c.valid
   | .test => c.test
 
-/-- The agreeing samples and the samples of each kind on the held-out deals of `on`, or of the
-training deals for a kind without such samples (`none`: no samples of the kind). -/
+/-- The agreeing samples and the samples of each kind on the held-out deals of `on`; for a kind
+without such samples, on the validation deals (for the test), else on the training deals
+(`none`: no samples of the kind). -/
 def ratios {α : Type} (p : Problem α) (agreeing : Counts) (on : Split := .valid) : Array (Option (Nat × Nat)) :=
   let n := sizes p
   (List.range p.kinds.size).toArray.map fun k =>
     if (n.on on)[k]! > 0 then some ((agreeing.on on)[k]!, (n.on on)[k]!)
+    else if n.valid[k]! > 0 then some (agreeing.valid[k]!, n.valid[k]!)
     else if n.train[k]! > 0 then some (agreeing.train[k]!, n.train[k]!)
     else none
 

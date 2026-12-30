@@ -261,7 +261,8 @@ An engine is a black box speaking the protocol, so its complexity cannot be read
    (shown as "> bits"). Choosing the cheapest of many points that reach `q` favours points that
    are lucky on these deals, so the agreement reported (tables, `test` in the results) is that
    on the test deals, which play no part in the choice, with a 95% Wilson interval (for the
-   `game` rules the lower bounds of both kinds; `test_ci`). The bidding and full leagues have
+   `game` rules the lower bounds of both kinds; `test_ci`). A kind without decisions on the test
+   deals is measured on the validation deals instead, one without those on the training deals. The bidding and full leagues have
    few decisions of the hand game and discard (one each per game won in the auction), so their
    intervals are wide; `--deals-bidding` and `--deals-full` narrow them. The
    engine's **behavioural complexity** in the league is the bits of the rule set made of these

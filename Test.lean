@@ -926,6 +926,16 @@ done"
   check "registry name: no check for --path" (checkRegistryName none m matches .ok _)
   sh s!"rm -rf {state.toString.quote} {echo.dir.toString.quote}"
 
+/-- Every number of `bits`, `test` and `rules` in `j` a string with markup. -/
+partial def forgeJson : Lean.Json → Lean.Json
+  | .obj kvs => Lean.Json.mkObj (kvs.toList.map fun (k, v) => (k, match k, v with
+      | "bits", .num _ => .str "<script>alert(4)</script>"
+      | "test", .num _ => .str "<b>x</b>"
+      | "rules", .num _ => .str "<i>8</i>"
+      | _, v => forgeJson v))
+  | .arr xs => .arr (xs.map forgeJson)
+  | j => j
+
 open Skat.League Site in
 def testSite : TestM Unit := do
   let dir : System.FilePath := "tests/site/runs"
@@ -1020,8 +1030,7 @@ def testSite : TestM Unit := do
   check "site: complexity escapes names" (!has cx "<script>alert" && has cx "&lt;script&gt;alert(2)")
   check "site: complexity on the league page" (has (rfile "leagues/play.html") "id=\"complexity\"")
   -- the behavioural complexity of the same participants (`skat-league distill`), merged in
-  let distillText ← IO.FS.readFile "tests/site/distill/distill.json"
-  match Lean.Json.parse distillText with
+  match Lean.Json.parse (← IO.FS.readFile "tests/site/distill/distill.json") with
   | .error err => check "site: distill fixture" false err
   | .ok distill =>
     let some r0 := rruns.find? (fun r => Site.get r.json ["tournament"] != .null) | check "site: a tournament fixture" false
@@ -1051,11 +1060,7 @@ def testSite : TestM Unit := do
     check "site: the distilled rule sets on the submission page" (has sub "id=\"distilled\"" && has sub "<pre class=\"rules\">"
       && has sub "; author: distilled from rules-classic")
     -- every value of the distill results is escaped, strings where numbers belong too
-    let forge (t : String) : String :=
-      let t := t.replace "\"leaves\": 1, \"bits\": " "\"leaves\": 1, \"bits\": \"<script>alert(4)</script>\", \"was\": "
-      let t := t.replace "\"test\": " "\"test\": \"<b>x</b>\", \"was_test\": "
-      t.replace "\"rules\": 8," "\"rules\": \"<i>8</i>\","
-    match Lean.Json.parse (forge distillText) with
+    match (Except.ok (forgeJson distill) : Except String Lean.Json) with
     | .error err => check "site: a forged distill fixture" false err
     | .ok forged =>
       let ffiles := generate "https://github.com/chrisflav/skat" #[{ file := r0.file, json := withDistill forged }] "<p>METHODS</p>"
