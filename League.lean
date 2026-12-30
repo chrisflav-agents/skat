@@ -1142,6 +1142,18 @@ def distillCmd (o : Options) : IO UInt32 := do
     if let some d := o.skr then
       IO.FS.writeFile (System.FilePath.mk d / s!"{Distill.fileStem name}-{league}-q{level}.skr") text
   let mut out : Array Json := #[]
+  let started0 ← utcNow
+  let commit ← commitOf o
+  -- the results so far: written after every engine, so that a run cut short keeps the engines done
+  let resultsOf (out : Array Json) : Json :=
+    Json.mkObj [("kind", Json.str "distill"), ("protocol", Lean.toJson Protocol.version),
+      ("lean", Json.str Lean.versionString), ("date", Json.str started0), ("commit", Json.str commit),
+      ("config", (s.json.setObjVal! "sandbox" (sandboxJson o))), ("engines", Json.arr out)]
+  let write (out : Array Json) : IO Unit := do
+    if let some f := o.json then
+      -- write, then rename: a run killed while writing leaves the last complete file
+      IO.FS.writeFile s!"{f}.tmp" ((resultsOf out).pretty ++ "\n")
+      IO.FS.rename s!"{f}.tmp" f
   for (e, extra) in engines do
     IO.eprintln s!"== distilling {e.name}"
     try
@@ -1151,16 +1163,15 @@ def distillCmd (o : Options) : IO UInt32 := do
       IO.eprintln s!"  {e.name}: {err}"
       out := out.push (Json.mkObj [("name", Json.str e.name), ("kind", Json.str e.kind), ("error", Json.str (toString err))])
     finally e.closeAll
+    write out
   for (t, _, err) in started do
     if let some e := err then
       out := out.push (Json.mkObj [("name", Json.str (t.registryName.getD t.name)), ("kind", Json.str "program"),
         ("error", Json.str e)])
   for r in ruleErrors do
     out := out.push (Json.mkObj [("name", get r ["name"]), ("kind", Json.str "rules"), ("error", get r ["error"])])
-  let res := Json.mkObj [("kind", Json.str "distill"), ("protocol", Lean.toJson Protocol.version),
-    ("lean", Json.str Lean.versionString), ("date", Json.str (← utcNow)), ("commit", Json.str (← commitOf o)),
-    ("config", (s.json.setObjVal! "sandbox" (sandboxJson o))), ("engines", Json.arr out)]
-  if let some f := o.json then IO.FS.writeFile f (res.pretty ++ "\n")
+  let res := resultsOf out
+  write out
   let md := distillMarkdown res ++ "\n"
   if let some f := o.markdown then IO.FS.writeFile f md
   IO.println md
