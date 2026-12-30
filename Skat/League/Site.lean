@@ -692,7 +692,8 @@ def submissionPage (repoUrl : String) (runs : Array Run) (name : String) : Strin
 <dt>Language</dt><dd>{esc (str (get s ["language"]))}</dd>
 <dt>Capabilities</dt><dd>{listText (get s ["capabilities"])}</dd>
 <dt>Game types</dt><dd>{listText (get s ["games"])}</dd>
-<dt>Code</dt><dd>{esc (fmt (get s ["code", "lines"]))} lines, {esc (fmt (get s ["code", "gzip_bytes"]))} bytes gzip-compressed</dd>
+<dt>Code</dt><dd>{esc (fmt (get s ["code", "lines"]))} lines, {esc (fmt (get s ["code", "gzip_bytes"]))} bytes gzip-compressed</dd>{if get s ["kind"] == .str "rules" then
+  s!"\n<dt>Rule set</dt><dd>{esc (fmt (get s ["complexity", "rules"]))} rules, {esc (fmt (get s ["complexity", "nodes"]))} nodes, {esc (fmt (get s ["complexity", "bits"]))} bits (<a href=\"../complexity.html\">complexity</a>)</dd>" else ""}
 <dt>Model</dt><dd>{model}</dd>
 <dt>Source</dt><dd>{src}</dd>
 </dl>\n" ++ assetsTable

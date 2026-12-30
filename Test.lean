@@ -1015,6 +1015,7 @@ def testSite : TestM Unit := do
   check "site: complexity escapes names" (!has cx "<script>alert" && has cx "&lt;script&gt;alert(2)")
   check "site: complexity on the league page" (has (rfile "leagues/play.html") "id=\"complexity\"")
   check "site: complexity in the navigation" (has (rfile "index.html") "complexity.html")
+  check "site: the bits on the page of a rule set" (has (rfile "submissions/classic.html") "18 rules, 151 nodes, 790 bits")
   -- the fixtures are older than the ranking: by rating, without a ranking section
   check "site: a tournament without a ranking" (!has tplay "id=\"ranking\"")
   let place (name : String) (rank : Nat) (score : Int) : Lean.Json := Lean.Json.mkObj [("name", Lean.Json.str name),

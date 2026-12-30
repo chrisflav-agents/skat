@@ -62,7 +62,7 @@ deriving Inhabited
 def Options.sandboxed (o : Options) : Bool :=
   match o.sandbox with
   | some s => s == "docker"
-  | none => o.paths.isEmpty
+  | none => o.paths.isEmpty && o.rulesFiles.isEmpty
 
 def usage : String :=
   "usage: skat-league <command> [options]
