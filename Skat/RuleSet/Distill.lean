@@ -15,7 +15,9 @@ translates every tree into a rule list (a decision list) and measures
   comparable with the exact bits of a rule set;
 * its agreement with the engine: the share of the samples where the rule list,
   as the interpreter runs it (falling through included), decides as the engine
-  did, on the training deals and on held-out deals.
+  did, on the training deals and on held-out deals: those of the validation,
+  which choose the rule list of a level, and those of the test, which report
+  its agreement without the optimism of the choice.
 
 A tree is grown best first: a leaf takes the action that agrees on most of its
 training rows, and the split that gains most agreement is made next, one leaf
@@ -125,6 +127,8 @@ structure Problem (α : Type) where
   samples : Nat
   /-- Which samples are of held-out deals. -/
   heldOut : Array Bool
+  /-- Which held-out samples are of the test (the others validate). -/
+  test : Array Bool := #[]
   /-- The kinds of decisions (the `game` rules: bids and holds, and declarations), and the kind
   of every sample: every kind must reach an agreement level. -/
   kinds : Array String := #["decision"]
@@ -156,22 +160,31 @@ def decisions {α : Type} (p : Problem α) (l : DList) : Array (Option Nat) := I
     left := left.andNot fire
   return out
 
-/-- Per kind of decision: samples, on the training deals and on the held-out deals. -/
+/-- Per kind of decision: samples, on the training deals and on the held-out deals of the
+validation and of the test. -/
 structure Counts where
   train : Array Nat
+  valid : Array Nat
   test : Array Nat
 deriving Inhabited, BEq, Repr
 
+/-- The samples of the training deals. -/
 def Counts.total (c : Counts) : Nat := c.train.foldl (· + ·) 0
+
+/-- The samples of all deals. -/
+def Counts.all (c : Counts) : Nat := c.total + c.valid.foldl (· + ·) 0 + c.test.foldl (· + ·) 0
 
 private def countBy {α : Type} (p : Problem α) (f : Nat → Bool) : Counts := Id.run do
   let mut tr := Array.replicate p.kinds.size 0
+  let mut va := Array.replicate p.kinds.size 0
   let mut te := Array.replicate p.kinds.size 0
   for i in [0:p.samples] do
     if f i then
       let k := p.kindOf[i]?.getD 0
-      if p.heldOut[i]! then te := te.modify k (· + 1) else tr := tr.modify k (· + 1)
-  return { train := tr, test := te }
+      if !p.heldOut[i]! then tr := tr.modify k (· + 1)
+      else if p.test[i]?.getD false then te := te.modify k (· + 1)
+      else va := va.modify k (· + 1)
+  return { train := tr, valid := va, test := te }
 
 /-- Agreeing samples per kind, on the training deals and on the held-out deals. -/
 def score {α : Type} (p : Problem α) (decided : Array (Option Nat)) : Counts :=
@@ -180,18 +193,58 @@ def score {α : Type} (p : Problem α) (decided : Array (Option Nat)) : Counts :
 /-- The samples per kind, of the training and of the held-out deals. -/
 def sizes {α : Type} (p : Problem α) : Counts := countBy p fun _ => true
 
-/-- The share of agreeing samples of each kind: held out, or of the training deals for a kind
-without held-out samples (`none`: no samples of the kind). -/
-def shares {α : Type} (p : Problem α) (agreeing : Counts) : Array (Option Float) :=
+/-- The held-out deals an agreement is measured on: those of the validation (which choose a
+rule list) or those of the test (which report it). -/
+inductive Split where
+  | valid
+  | test
+deriving BEq, Inhabited
+
+def Counts.on (c : Counts) : Split → Array Nat
+  | .valid => c.valid
+  | .test => c.test
+
+/-- The agreeing samples and the samples of each kind on the held-out deals of `on`, or of the
+training deals for a kind without such samples (`none`: no samples of the kind). -/
+def ratios {α : Type} (p : Problem α) (agreeing : Counts) (on : Split := .valid) : Array (Option (Nat × Nat)) :=
   let n := sizes p
   (List.range p.kinds.size).toArray.map fun k =>
-    if n.test[k]! > 0 then some (agreeing.test[k]!.toFloat / n.test[k]!.toFloat)
-    else if n.train[k]! > 0 then some (agreeing.train[k]!.toFloat / n.train[k]!.toFloat)
+    if (n.on on)[k]! > 0 then some ((agreeing.on on)[k]!, (n.on on)[k]!)
+    else if n.train[k]! > 0 then some (agreeing.train[k]!, n.train[k]!)
     else none
 
+/-- The share of agreeing samples of each kind (`ratios`). -/
+def shares {α : Type} (p : Problem α) (agreeing : Counts) (on : Split := .valid) : Array (Option Float) :=
+  (ratios p agreeing on).map (·.map fun (a, n) => a.toFloat / n.toFloat)
+
 /-- The agreement of a rule list: the lowest share of its kinds (1 without samples). -/
-def agreementOf {α : Type} (p : Problem α) (agreeing : Counts) : Float :=
-  (shares p agreeing).foldl (fun m x => match x with | some a => min m a | none => m) 1.0
+def agreementOf {α : Type} (p : Problem α) (agreeing : Counts) (on : Split := .valid) : Float :=
+  (shares p agreeing on).foldl (fun m x => match x with | some a => min m a | none => m) 1.0
+
+/-- The 95% Wilson interval of `a` agreeing out of `n`. -/
+def wilson (a n : Nat) : Float × Float :=
+  if n == 0 then (0.0, 1.0) else
+  let z := 1.96
+  let (nf, ph) := (n.toFloat, a.toFloat / n.toFloat)
+  let d := 1.0 + z * z / nf
+  let c := (ph + z * z / (2.0 * nf)) / d
+  let h := z * Float.sqrt (ph * (1.0 - ph) / nf + z * z / (4.0 * nf * nf)) / d
+  (max 0.0 (c - h), min 1.0 (c + h))
+
+/-- The 95% interval of the agreement of a rule list on `on`: the lowest of the bounds of its
+kinds (the agreement is their lowest share). -/
+def intervalOf {α : Type} (p : Problem α) (agreeing : Counts) (on : Split := .test) : Float × Float :=
+  (ratios p agreeing on).foldl (fun (lo, hi) x => match x with
+    | some (a, n) => let (l, h) := wilson a n; (min lo l, min hi h)
+    | none => (lo, hi)) (1.0, 1.0)
+
+/-- The lowest share of a kind of decision on the training deals (1 without samples). -/
+def weakestTrainShare {α : Type} (p : Problem α) (agreeing : Counts) : Float := Id.run do
+  let n := sizes p
+  let mut m := 1.0
+  for k in [0:p.kinds.size] do
+    if n.train[k]! > 0 then m := min m (agreeing.train[k]!.toFloat / n.train[k]!.toFloat)
+  return m
 
 /-- The share of agreeing samples of the training deals (all kinds). -/
 def trainShareOf {α : Type} (p : Problem α) (agreeing : Counts) : Float :=
@@ -338,10 +391,14 @@ def grow {α : Type} (p : Problem α) (cfg : Config) : Array (Array Node) := Id.
   return out
 
 /-- Drop rules, then conditions of rules, that do not lower the agreement on the training
-deals (first to last), as long as that drops anything (dropping a condition can make a later
-rule useless). -/
+deals (first to last), neither the share of all decisions nor that of the weakest kind (for
+the `game` rules: bids and holds, or declarations), as long as that drops anything (dropping
+a condition can make a later rule useless). -/
 def prune {α : Type} [Inhabited α] (p : Problem α) (l : DList) : DList := Id.run do
-  let train (l : DList) : Nat := (score p (decisions p l)).total
+  let train (l : DList) : Nat × Float :=
+    let c := score p (decisions p l)
+    (c.total, weakestTrainShare p c)
+  let notWorse (s b : Nat × Float) : Bool := s.1 ≥ b.1 && s.2 + 1.0e-9 ≥ b.2
   let size (l : DList) : Nat := l.rules.foldl (fun n (cs, _) => n + 1 + cs.size) 0
   let mut l := l
   let mut best := train l
@@ -352,7 +409,7 @@ def prune {α : Type} [Inhabited α] (p : Problem α) (l : DList) : DList := Id.
     while i < l.rules.size do
       let cand := { l with rules := l.rules.eraseIdx! i }
       let s := train cand
-      if s ≥ best then
+      if notWorse s best then
         l := cand
         best := s
       else i := i + 1
@@ -363,7 +420,7 @@ def prune {α : Type} [Inhabited α] (p : Problem α) (l : DList) : DList := Id.
         if cs.size ≤ 1 then break
         let cand := { l with rules := l.rules.set! r (cs.eraseIdx! j, a) }
         let s := train cand
-        if s ≥ best then
+        if notWorse s best then
           l := cand
           best := s
         else j := j + 1
@@ -381,8 +438,12 @@ structure Point where
   agreeing : Counts
 deriving Inhabited
 
-/-- The agreement on the held-out deals: the lowest share of a kind of decision. -/
+/-- The agreement on the held-out deals of the validation: the lowest share of a kind of
+decision. It chooses the point of a level. -/
 def Point.agreement {α : Type} (p : Problem α) (pt : Point) : Float := agreementOf p pt.agreeing
+
+/-- The agreement on the held-out deals of the test, which play no part in choosing a point. -/
+def Point.testAgreement {α : Type} (p : Problem α) (pt : Point) : Float := agreementOf p pt.agreeing .test
 
 def Point.trainShare {α : Type} (p : Problem α) (pt : Point) : Float := trainShareOf p pt.agreeing
 
@@ -403,8 +464,9 @@ def curve {α : Type} [Inhabited α] (p : Problem α) (cfg : Config) (optional :
                       agreeing := score p (decisions p l) }
   return out
 
-/-- The point of a curve that reaches agreement `q` with the fewest bits (ties: fewer leaves),
-and whether one reaches it; else the point of the highest agreement (ties: fewer bits). -/
+/-- The point of a curve that reaches agreement `q` on the validation deals with the fewest
+bits (ties: fewer leaves), and whether one reaches it; else the point of the highest agreement
+(ties: fewer bits). -/
 def atLevel {α : Type} (p : Problem α) (pts : Array Point) (q : Float) : Option (Point × Bool) := Id.run do
   let mut best : Option Point := none
   for pt in pts do
@@ -515,6 +577,8 @@ structure GameSample where
   /-- Declaring: the engine's game. -/
   kind : GameKind := .grand
   heldOut : Bool := false
+  /-- Held out for the test, not the validation. -/
+  test : Bool := false
 deriving Inhabited
 
 /-- After winning the auction, before seeing the skat: did the engine play a hand game? The
@@ -527,6 +591,8 @@ structure HandSample where
   forehand : Bool
   plays : Bool
   heldOut : Bool := false
+  /-- Held out for the test, not the validation. -/
+  test : Bool := false
 deriving Inhabited
 
 /-- The two cards the engine put away from `twelve`; `contract` is the game it declared. The
@@ -539,6 +605,8 @@ structure DiscardSample where
   skat : CardSet
   away : CardSet
   heldOut : Bool := false
+  /-- Held out for the test, not the validation. -/
+  test : Bool := false
 deriving Inhabited
 
 /-- The card the engine played, with the context of the rules. -/
@@ -546,6 +614,8 @@ structure PlaySample where
   ctx : Ctx
   card : Card
   heldOut : Bool := false
+  /-- Held out for the test, not the validation. -/
+  test : Bool := false
 deriving Inhabited
 
 private def runCond (x : Ctx) (c : Cond) : Bool :=
@@ -586,7 +656,7 @@ def gameProblem (samples : Array GameSample) : Problem GameAct :=
       let s := samples[i]!
       !s.heldOut && (if s.auction then !s.bids else (lastResortGame s.cards s.hand).kind == s.kind)
     learn := rowsOf n fun i => !samples[i]!.heldOut
-    samples := n, heldOut := samples.map (·.heldOut)
+    samples := n, heldOut := samples.map (·.heldOut), test := samples.map (·.test)
     kinds := #["bid", "declare"], kindOf := samples.map fun s => if s.auction then 0 else 1
     agree := fun d i =>
       let s := samples[i]!
@@ -612,7 +682,7 @@ def handProblem (game : Option (RuleList GameAct)) (samples : Array HandSample) 
     ok := acts.map fun a => rowsOf n fun i => !samples[i]!.heldOut && (a == .hand) == samples[i]!.plays
     okLast := rowsOf n fun i => !samples[i]!.heldOut && !samples[i]!.plays
     learn := rowsOf n fun i => !samples[i]!.heldOut
-    samples := n, heldOut := samples.map (·.heldOut)
+    samples := n, heldOut := samples.map (·.heldOut), test := samples.map (·.test)
     agree := fun d i => ((d[i]!).map (acts[·]! == .hand)).getD false == samples[i]!.plays }
 
 /-- The game the `discard` rules see, as the interpreter gives it to them: what the `game`
@@ -671,7 +741,7 @@ def discardProblem (game : Option (RuleList GameAct)) (samples : Array DiscardSa
            ok := (List.range acts.size).toArray.map fun a => rowsOf n fun r => learnRow r && okAt r a
            okLast := rowsOf n fun r => learnRow r && okCard r lowestOf[r]!
            learn := rowsOf n learnRow
-           samples := samples.size, heldOut := samples.map (·.heldOut)
+           samples := samples.size, heldOut := samples.map (·.heldOut), test := samples.map (·.test)
            agree := fun d i =>
              let c1 := cardAt d firstRow[i]!
              let c2 := cardAt d (secondRow i c1)
@@ -689,7 +759,7 @@ def playProblem (samples : Array PlaySample) : Problem SetE :=
       rowsOf n fun i => !samples[i]!.heldOut && cards[i]![a]! == some samples[i]!.card
     okLast := rowsOf n fun i => !samples[i]!.heldOut && lowestOf[i]! == samples[i]!.card
     learn := rowsOf n fun i => !samples[i]!.heldOut
-    samples := n, heldOut := samples.map (·.heldOut)
+    samples := n, heldOut := samples.map (·.heldOut), test := samples.map (·.test)
     agree := fun d i =>
       let c := match d[i]! with
         | some a => (cards[i]![a]!).getD lowestOf[i]!

@@ -13,14 +13,16 @@ imitate it (`docs/rules.md`, *Behavioural complexity*):
    and every decision the league asks of it is recorded with what its seat
    could see: bids and holds and the declaration (`game` rules), the hand game
    (`hand`), the discard (`discard`) and the card play (`play`). Every fourth
-   deal is held out.
+   deal is held out: every other of those validates, the rest test.
 2. **Fit** decision trees of growing size over conditions and actions of the
    rule language to the decisions of the other deals, per section
    (`Skat.RuleSet.Distill`); every tree is a rule list with exact bits.
 3. **Measure**: the engine's complexity at agreement level `q` is the number of
    bits the league charges (`RuleSet.leagueBits`) for the rule set made of, per
    section, the rule list with the fewest bits that agrees with the engine on at
-   least the share `q` of the decisions of the held-out deals.
+   least the share `q` of the decisions of the validation deals; its agreement
+   on the test deals, which play no part in the choice, is reported with a 95%
+   interval.
 4. **Play** the distilled rule set at the primary level in the same league on
    the same deals: its difference to the house agent next to the engine's says
    how much of the engine's strength the imitation keeps.
@@ -48,7 +50,8 @@ structure Settings where
   deals : Array (String × Nat) := #[("play", 8), ("bidding", 24), ("full", 24)]
   seed : Nat := 1
   parallel : Nat := 1
-  /-- Every `heldOut`-th deal is held out. -/
+  /-- Every `heldOut`-th deal is held out; of those, every other is of the test, the rest
+  validate. -/
   heldOut : Nat := 4
   /-- The most decisions per section and league (the first, in the order of the deals). -/
   maxPositions : Nat := 4000
@@ -61,6 +64,7 @@ def Settings.json (s : Settings) : Json :=
   Json.mkObj [("leagues", Lean.toJson s.leagues), ("games", Lean.toJson s.games),
     ("deals", Json.mkObj (s.deals.toList.map fun (l, n) => (l, Lean.toJson n))),
     ("seed", Lean.toJson s.seed), ("held_out_every", Lean.toJson s.heldOut),
+    ("held_out", Json.str "every other held-out deal is of the test, the rest validate"),
     ("max_positions", Lean.toJson s.maxPositions), ("max_leaves", Lean.toJson s.fit.maxLeaves),
     ("min_rows", Lean.toJson s.fit.minRows),
     ("levels", Lean.toJson (levels.map levelKey)), ("primary", Json.str (levelKey levels[0]!))]
@@ -90,18 +94,25 @@ def Log.new : IO Log := do
   return { game := ← IO.mkRef #[], hand := ← IO.mkRef #[], discard := ← IO.mkRef #[],
            play := ← IO.mkRef #[], made := ← IO.mkRef {} }
 
+/-- Is the deal of a seat's seed held out, and for the test (the other held-out deals validate)? -/
+def heldOutOf (heldOut seed : Nat) : Bool × Bool :=
+  let d := seed / 7
+  let held := heldOut > 0 && d % heldOut == heldOut - 1
+  (held, held && (d / heldOut) % 2 == 1)
+
 /--
 Agents of `f` whose decisions go to `log`: those of the auction, the skat and
 the declaration with `bidding`, the card play with `play` (the decisions the
 league asks of the engine; the others are the house agent's). The deal of a
-seat's seed `s` is `s / 7` (`duplicateDeal`); every `heldOut`-th is held out.
+seat's seed `s` is `s / 7` (`duplicateDeal`); every `heldOut`-th is held out, every other of
+those for the test (`heldOutOf`).
 -/
 def record (log : Log) (bidding play : Bool) (heldOut : Nat) (f : AgentFactory) : AgentFactory := fun seed => do
   let a ← f seed
   let made ← log.made.modifyGet fun m => let k := m.getD seed 0; (k, m.insert seed (k + 1))
   let counter ← IO.mkRef 0
   let next : IO Key := do return (seed, made, ← counter.modifyGet fun n => (n, n + 1))
-  let held := heldOut > 0 && (seed / 7) % heldOut == heldOut - 1
+  let (held, test) := heldOutOf heldOut seed
   let dealt ← IO.mkRef (∅ : CardSet)
   let pendingHand ← IO.mkRef (none : Option (Key × CardSet × Nat × Bool × Bool))
   let pendingDiscard ← IO.mkRef (none : Option (Key × CardSet × Nat × Bool × CardSet × CardSet))
@@ -117,14 +128,14 @@ def record (log : Log) (bidding play : Bool) (heldOut : Nat) (f : AgentFactory) 
       if bidding then
         let k ← next
         log.game.modify (·.push (k, { cards := v.hand, bid := m, forehand := fh v, auction := true
-                                      bids := r.isSome, heldOut := held }))
+                                      bids := r.isSome, heldOut := held, test }))
       return r
     hold := fun v m => do
       let r ← a.hold v m
       if bidding then
         let k ← next
         log.game.modify (·.push (k, { cards := v.hand, bid := m, forehand := fh v, auction := true
-                                      bids := r, heldOut := held }))
+                                      bids := r, heldOut := held, test }))
       return r
     playHand := fun v b => do
       let r ← a.playHand v b
@@ -140,16 +151,16 @@ def record (log : Log) (bidding play : Bool) (heldOut : Nat) (f : AgentFactory) 
         let k ← next
         let decl : GameSample := match ← pendingDiscard.get with
           | some (_, twelve, _, _, skat, _) =>
-            { cards := twelve, bid := b, forehand := fh v, skat, auction := false, kind := c.kind, heldOut := held }
+            { cards := twelve, bid := b, forehand := fh v, skat, auction := false, kind := c.kind, heldOut := held, test }
           | none => { cards := v.hand, bid := b, forehand := fh v, auction := false, hand := true
-                      kind := c.kind, heldOut := held }
+                      kind := c.kind, heldOut := held, test }
         log.game.modify (·.push (k, decl))
         if let some (k, cards, bid, forehand, plays) := ← pendingHand.get then
-          log.hand.modify (·.push (k, { cards, bid, forehand, plays, heldOut := held }))
+          log.hand.modify (·.push (k, { cards, bid, forehand, plays, heldOut := held, test }))
         if let some (k, twelve, bid, forehand, skat, away) := ← pendingDiscard.get then
           if away.size == 2 && away.subset twelve then
             log.discard.modify (·.push (k, { contract := { c with hand := false }, twelve, bid, forehand, skat
-                                             away, heldOut := held }))
+                                             away, heldOut := held, test }))
         pendingHand.set none
         pendingDiscard.set none
       return c
@@ -157,7 +168,7 @@ def record (log : Log) (bidding play : Bool) (heldOut : Nat) (f : AgentFactory) 
       let c ← a.play v
       if play then
         let k ← next
-        log.play.modify (·.push (k, { ctx := playCtx v, card := c, heldOut := held }))
+        log.play.modify (·.push (k, { ctx := playCtx v, card := c, heldOut := held, test }))
       return c }
 
 /-- The samples of a log in the order of their keys, at most `cap`. -/
@@ -186,21 +197,29 @@ def Fit.rules {α : Type} [Inhabited α] (f : Fit α) (k : Nat) : Option (RuleLi
 
 def Fit.reached {α : Type} (f : Fit α) (k : Nat) : Bool := (f.chosen[k]!).any (·.2)
 
+/-- A point: its size, and its agreement on the training deals (`train`), on the validation
+deals that choose the point of a level (`valid`) and on the test deals (`test`, with its 95%
+interval `test_ci`; by kind of decision in `by_kind`). -/
 def pointJson {α : Type} (p : Problem α) (pt : Distill.Point) : Json :=
   let byKind : List (String × Json) := if p.kinds.size ≤ 1 then [] else
-    [("by_kind", Json.mkObj ((p.kinds.zip (shares p pt.agreeing)).toList.map fun (k, x) =>
+    [("by_kind", Json.mkObj ((p.kinds.zip (shares p pt.agreeing .test)).toList.map fun (k, x) =>
       (k, match x with | some a => Lean.toJson (round4 a) | none => .null)))]
+  let (lo, hi) := intervalOf p pt.agreeing .test
   Json.mkObj ([("leaves", Lean.toJson pt.leaves), ("rules", Lean.toJson pt.rules), ("bits", Lean.toJson pt.bits),
-    ("train", Lean.toJson (round4 (pt.trainShare p))), ("test", Lean.toJson (round4 (pt.agreement p)))] ++ byKind)
+    ("train", Lean.toJson (round4 (pt.trainShare p))), ("valid", Lean.toJson (round4 (pt.agreement p))),
+    ("test", Lean.toJson (round4 (pt.testAgreement p))),
+    ("test_ci", Lean.toJson #[round4 lo, round4 hi])] ++ byKind)
 
 /-- The fit as JSON; the point of level `k` from `byLevel[k]` if given (a section fitted once
 per level: the curve is that of the primary level). -/
 def Fit.json {α : Type} (f : Fit α) (byLevel : Array (Fit α) := #[]) : Json :=
   let n := sizes f.problem
   let samples := if f.problem.kinds.size ≤ 1 then
-      Json.mkObj [("train", Lean.toJson n.total), ("test", Lean.toJson (n.test.foldl (· + ·) 0))]
+      Json.mkObj [("train", Lean.toJson n.total), ("valid", Lean.toJson (n.valid.foldl (· + ·) 0)),
+        ("test", Lean.toJson (n.test.foldl (· + ·) 0))]
     else Json.mkObj ((f.problem.kinds.zipIdx.toList.map fun (k, i) =>
-      (k, Json.mkObj [("train", Lean.toJson n.train[i]!), ("test", Lean.toJson n.test[i]!)])))
+      (k, Json.mkObj [("train", Lean.toJson n.train[i]!), ("valid", Lean.toJson n.valid[i]!),
+        ("test", Lean.toJson n.test[i]!)])))
   Json.mkObj [("samples", samples),
     ("curve", Json.arr (f.curve.map (pointJson f.problem))),
     ("levels", Json.mkObj ((List.range levels.size).map fun k =>

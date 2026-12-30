@@ -2182,7 +2182,7 @@ def testDistill : TestM Unit := do
   let pc := curve pp cfg false
   check "distill: play decisions collected" (plays.size > 500 && (plays.filter (·.heldOut)).size > 100) s!"{plays.size}"
   check "distill: rows and interpreter agree (play)"
-    (pc.map (fun pt => pt.agreeing.total + pt.agreeing.test.foldl (· + ·) 0) == interpreted pp pc plays PlaySample.agrees)
+    (pc.map (fun pt => pt.agreeing.all) == interpreted pp pc plays PlaySample.agrees)
   let own := rs.play.get!.bits SetE.bits
   match atLevel pp pc 1.0 with
   | some (pt, true) =>
@@ -2194,7 +2194,7 @@ def testDistill : TestM Unit := do
   let gc := curve gp cfg false
   check "distill: bids and declarations collected" (games.any (·.auction) && games.any (!·.auction)) s!"{games.size}"
   check "distill: rows and interpreter agree (game)"
-    (gc.map (fun pt => pt.agreeing.total + pt.agreeing.test.foldl (· + ·) 0) == interpreted gp gc games GameSample.agrees)
+    (gc.map (fun pt => pt.agreeing.all) == interpreted gp gc games GameSample.agrees)
   let ownGame := rs.game.get!.bits fun _ => gameBits
   match atLevel gp gc 1.0 with
   | some (pt, true) =>
@@ -2206,13 +2206,13 @@ def testDistill : TestM Unit := do
   let dc := curve dp cfg true
   check "distill: discards collected" (discards.size > 5) s!"{discards.size}"
   check "distill: rows and interpreter agree (discard)"
-    (dc.map (fun pt => pt.agreeing.total + pt.agreeing.test.foldl (· + ·) 0) == interpreted dp dc discards (DiscardSample.agrees rs.game))
+    (dc.map (fun pt => pt.agreeing.all) == interpreted dp dc discards (DiscardSample.agrees rs.game))
   check "distill: the discard is imitated" ((atLevel dp dc 1.0).any (·.2))
   let hands := League.Distill.sorted (← log.hand.get) 4000
   let hp := handProblem rs.game hands
   let hc := curve hp cfg true
   check "distill: rows and interpreter agree (hand)"
-    (hc.map (fun pt => pt.agreeing.total + pt.agreeing.test.foldl (· + ·) 0) == interpreted hp hc hands (HandSample.agrees rs.game))
+    (hc.map (fun pt => pt.agreeing.all) == interpreted hp hc hands (HandSample.agrees rs.game))
   check "distill: no hand rules: none needed" ((atLevel hp hc 1.0).any fun (pt, ok) => ok && pt.bits == 0)
   -- no skat information in the hand game: an engine that declares grand after picking up a jack
   -- in the skat, and plays a hand game exactly when its game on the ten cards is grand
@@ -2231,7 +2231,7 @@ def testDistill : TestM Unit := do
   check "distill: a hand rule on the game of the ten cards is found again" ((atLevel hpH hcH 1.0).any (·.2))
     s!"{hcH.map (·.agreement hpH)}"
   check "distill: rows and interpreter agree (hand, a game from the skat)"
-    (hcH.map (fun pt => pt.agreeing.total + pt.agreeing.test.foldl (· + ·) 0) == interpreted hpH hcH handsH (HandSample.agrees rsH.game))
+    (hcH.map (fun pt => pt.agreeing.all) == interpreted hpH hcH handsH (HandSample.agrees rsH.game))
   -- and with the agent of the rule set itself, which sees nothing but the ten cards
   let simpleA ← AI.simpleAgent "simple" .firstLegal 1
   let mut byAgent : Array Nat := #[]
@@ -2243,7 +2243,22 @@ def testDistill : TestM Unit := do
       if (← a.playHand v h.bid) == h.plays then n := n + 1
     byAgent := byAgent.push n
   check "distill: rows and the rule agent agree (hand)"
-    (hcH.map (fun pt => pt.agreeing.total + pt.agreeing.test.foldl (· + ·) 0) == byAgent) s!"{byAgent}"
+    (hcH.map (fun pt => pt.agreeing.all) == byAgent) s!"{byAgent}"
+  -- the held-out deals: every fourth, every other of those for the test, the rest validate
+  let splits := (List.range 16).map fun d => League.Distill.heldOutOf 4 (7 * d + 3)
+  check "distill: validation and test deals" (splits == (List.range 16).map fun d =>
+    (d % 4 == 3, d % 8 == 7))
+  let np := sizes pp
+  check "distill: decisions to validate and to test" (np.valid.all (· > 0) && np.test.all (· > 0)) s!"{repr np}"
+  check "distill: the agreement of a point is that of the validation"
+    (pc.all fun pt => pt.agreement pp == agreementOf pp pt.agreeing .valid && pt.testAgreement pp == agreementOf pp pt.agreeing .test)
+  let (lo, hi) := wilson 45 50
+  check "distill: a Wilson interval" (lo > 0.78 && lo < 0.79 && hi > 0.95 && hi < 0.96) s!"{lo} {hi}"
+  -- pruning the game rules never lowers the weaker of bids and declarations
+  check "distill: pruning keeps the weaker kind" ((grow gp cfg).all fun nodes =>
+    let l0 := treeList nodes
+    weakestTrainShare gp (score gp (decisions gp (prune gp l0))) + 1.0e-9 ≥ weakestTrainShare gp (score gp (decisions gp l0))
+      && (score gp (decisions gp (prune gp l0))).total ≥ (score gp (decisions gp l0)).total)
   -- the bits of a point are those of its rule list
   check "distill: bits of a point" (pc.all fun pt => pt.list.all fun l => (l.toRules pp).bits SetE.bits == pt.bits)
   -- deterministic: the same decisions with deals played in parallel

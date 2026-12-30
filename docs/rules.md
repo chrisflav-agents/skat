@@ -225,7 +225,8 @@ An engine is a black box speaking the protocol, so its complexity cannot be read
    of it is recorded with what its seat could see, in the terms of the rule language: bids and
    holds (`bid` the value asked about) and the declaration, which the `game` rules make; the
    hand game (`hand`); the two cards put away (`discard`); every card played (`play`). Every
-   fourth deal (by its seed) is **held out**. At most 4000 decisions per section are kept (the
+   fourth deal (by its seed) is **held out**: every other of those is a **test** deal, the
+   rest **validate**. At most 4000 decisions per section are kept (the
    first, in the order of the deals, seats and decisions), so the order is the same however
    many deals are played at a time.
 2. **Trees.** For every section, decision trees are grown best first on the decisions of the
@@ -238,8 +239,9 @@ An engine is a black box speaking the protocol, so its complexity cannot be read
 3. **Rule lists.** A tree is a rule list of the language: for a node `t ? yes : no` the rules
    of `yes`, each with `t` added to its condition, come before those of `no`, so every leaf is
    one rule whose condition is the `and` of the tests answered yes on its path, and the last
-   leaf (every test answered no) is the default. Rules, and parts of conditions, that do not
-   change the agreement on the training deals are dropped. Its bits are those of the code
+   leaf (every test answered no) is the default. Rules, and parts of conditions, that lower
+   neither the agreement on the training deals nor that of its weaker kind (for the `game`
+   rules: bids and holds, or declarations) are dropped. Its bits are those of the code
    above (`Skat.RuleSet.bits`).
 4. **Agreement.** The share of the held-out decisions where the rule list, run by the
    interpreter (falling through and last resort included), decides as the engine did: the same
@@ -248,10 +250,20 @@ An engine is a black box speaking the protocol, so its complexity cannot be read
    `game` rules it is the lower of the agreement on bids and holds and on declarations, so
    that "always pass" does not reach a level by the many decisions of the auction alone. The
    `hand` and `discard` rules may also be left out (0 bits, the last resort decides), which is
-   the first point of their curves.
+   the first point of their curves. The `hand` and `discard` rules see the game as the
+   interpreter gives it to them: the one the distilled `game` rules (of the same level) declare
+   as a hand game on the ten cards, without the skat, and the one they declare on the twelve
+   cards with the skat; so these two sections are fitted once per level, and nothing of the
+   skat reaches the hand game decision.
 5. **Complexity at a level.** For agreement level `q`, the section's rule list is the one with
-   the fewest bits of the curve whose agreement is at least `q`; if none reaches it, the one
-   with the highest agreement, and the level counts as not reached (shown as "> bits"). The
+   the fewest bits of the curve whose agreement on the validation deals is at least `q`; if
+   none reaches it, the one with the highest agreement, and the level counts as not reached
+   (shown as "> bits"). Choosing the cheapest of many points that reach `q` favours points that
+   are lucky on these deals, so the agreement reported (tables, `test` in the results) is that
+   on the test deals, which play no part in the choice, with a 95% Wilson interval (for the
+   `game` rules the lower bounds of both kinds; `test_ci`). The bidding and full leagues have
+   few decisions of the hand game and discard (one each per game won in the auction), so their
+   intervals are wide; `--deals-bidding` and `--deals-full` narrow them. The
    engine's **behavioural complexity** in the league is the bits of the rule set made of these
    sections, as `RuleSet.leagueBits` charges it (the play league the `play` rules; the bidding
    league `game`, `hand` and `discard` with their 2 bits; the full league everything with its 4).
@@ -260,14 +272,16 @@ An engine is a black box speaking the protocol, so its complexity cannot be read
    are reached by "always the lowest card" and the like.
 6. **Strength kept.** The rule set of the primary level is played in the same league on the
    same deals as the engine was: its difference to the house agent, next to the engine's, says
-   how much of the engine's strength the imitation keeps.
+   how much of the engine's strength the imitation keeps. Three quarters of these deals are the
+   training deals, so the figure is optimistic for deals the imitation has not seen; the
+   engine's own Δ on other deals is not measured, which a comparison on fresh deals would need.
 
 Every distilled rule set is a rule file: `--skr DIR` writes them as
 `DIR/ENGINE-LEAGUE-qLEVEL.skr` (with the engine and the agreement in its header), and the results
 hold their text; `skat-league play --engine rules:FILE` plays one. Everything is
 deterministic given the seed (the engines are deterministic for their seeds, the fit has no
 randomness), and the runtime is bounded: the deals, at most 4000 decisions and 32 leaves per
-section. On the site the behavioural bits appear in the complexity charts as diamonds (hollow
+section. The results are written after every engine, so a run cut short keeps the engines done. On the site the behavioural bits appear in the complexity charts as diamonds (hollow
 if the level is not reached), next to the exact bits of rule sets and the gzip figure, with the
 agreement of every section against the size of its rule list in a table.
 
@@ -307,10 +321,10 @@ What the measure is, and is not:
   with their bits); a rule set with rules the vocabulary lacks, or with rules that rarely
   fire, can come out smaller: the rules that do not matter on these positions are not
   charged.
-* The `hand` and `discard` rules are fitted on the engine's own choices: they see the game the
-  engine declared, while a distilled rule set, when played, sees the game its own `game` rules
-  choose. A distilled rule set that plays worse than the engine shows what the imitation
-  misses.
+* The `hand` and `discard` rules are fitted to the engine's choices in the contexts the
+  distilled rule set would see: the game its own `game` rules choose. Where those differ from
+  the engine's game, the engine's hand game or discard may be hard to imitate; a distilled rule
+  set that plays worse than the engine shows what the imitation misses.
 
 ## Bounds
 

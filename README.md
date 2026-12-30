@@ -164,7 +164,8 @@ language and the code; [`rules/`](rules) has classic rules of thumb of 56 to 176
 Any engine also gets a **behavioural complexity**: `skat-league distill` records its decisions
 against the house agent, imitates them by rule sets of growing size (decision trees over the
 vocabulary of the rule language) and reports the bits of the smallest one agreeing with the
-engine on 90% (and 95%) of the decisions of held-out deals, with the distilled rule set as a
+engine on 90% (and 95%) of the decisions of held-out validation deals, with its agreement on
+separate test deals (and a 95% interval), the distilled rule set as a
 rule file and its own strength (see [docs/rules.md](docs/rules.md#behavioural-complexity-distilling-an-engine)):
 
 ```sh
@@ -363,10 +364,12 @@ deal, pair and game type; the workflow keeps the shards as artifacts for 90 days
   the 6 hours of GitHub Actions) runs every registry entry in the sandbox (`contents: read`, no
   secrets) and uploads the raw results of its jobs; the `distill` job, next to them and in
   the same sandbox, measures the behavioural complexity of every registry entry and the house
-  agent (`skat-league distill`; if it fails or runs out of its 300 minutes, the run's results
-  are published without it); the `site` job, which runs no submission
-  code, merges the shards (`skat-league merge` fails if a job is missing) with the behavioural
-  complexity (`--distill`), adds the results to the history and builds the site
+  agent (`skat-league distill`, written after every engine, so a run cut short keeps those
+  done) and reports the SHA-256 of its results as a job output; the `site` job, which runs no
+  submission code, runs once every shard succeeded, whatever the `distill` job did, and merges
+  the shards (`skat-league merge` fails if a job is missing) with the behavioural complexity
+  (`--distill`) only if its file matches that hash, is at most 32 MiB and merges (else
+  without it, saying why in the summary), adds the results to the history and builds the site
   (`scripts/fetch_published_runs.sh`, tested by `tests/fetch-runs/test.sh`: a new history starts
   only when dispatched with `fresh-history`, or if the site answers 404 for `data/runs.json` and
   no Leaderboard run has succeeded before; every request carries the run id as a query, so the

@@ -119,7 +119,8 @@ def bestEngine (ps : Array Point) : Option Point :=
 The behavioural complexity of participant `name` in league `l` from the results
 of `skat-league distill` (`Skat.League.Distill`), at its primary level of
 agreement: the bits of the distilled rule set, whether it reaches the level, the
-lowest agreement of its sections on the held-out deals, and the differences to
+lowest agreement of its sections on the test deals (`agreement`, with the lowest bounds of
+their 95% intervals in `agreement_ci`), and the differences to
 the house agent of the engine and of the distilled rule set on the same deals.
 -/
 def behaviouralOf (distill : Json) (name l : String) : Json := Id.run do
@@ -129,11 +130,17 @@ def behaviouralOf (distill : Json) (name l : String) : Json := Id.run do
   let lv := get lg ["levels", primary]
   if lv == .null then return .null
   let secs : List Json := match get lg ["sections"] with | .obj kvs => kvs.toList.map (fun (_, v) => v) | _ => []
-  let agreement := secs.foldl (fun (m : Option Float) sec => match num? (get sec ["levels", primary, "test"]) with
+  let lowest (f : Json → Option Float) : Option Float := secs.foldl (fun m sec => match f (get sec ["levels", primary]) with
     | some a => some (match m with | some b => min a b | none => a)
     | none => m) none
+  let agreement := lowest fun pt => num? (get pt ["test"])
+  let ci : Json := match lowest (fun pt => (arrOf (get pt ["test_ci"]))[0]? >>= num?),
+      lowest (fun pt => (arrOf (get pt ["test_ci"]))[1]? >>= num?) with
+    | some lo, some hi => Lean.toJson #[lo, hi]
+    | _, _ => .null
   return Json.mkObj [("bits", get lv ["bits"]), ("level", Json.str primary), ("reached", get lv ["reached"]),
     ("rules", get lv ["rules"]), ("agreement", match agreement with | some a => Lean.toJson a | none => .null),
+    ("agreement_ci", ci),
     ("engine_diff", get lg ["engine", "diff"]), ("distilled_diff", get lv ["diff"])]
 
 /-- The complexity block of league `l` (results `lg`): the best engine and every point; with

@@ -187,7 +187,10 @@ how many bits does a rule set need to make the engine's decisions?</p>
 agent on fixed deals (by default 8 per game type in the play league, 24 in the bidding and the
 full league), and every decision the league asks of it is recorded with what its seat could see:
 bids and holds and the declaration (the <code>game</code> rules), the hand game, the discard and
-every card. Every fourth deal is held out; at most 4000 decisions per section are kept.</li>
+every card. Every fourth deal is held out, every other of those for the test, the rest to
+validate; at most 4000 decisions per section are kept. The hand game and discard rules see the
+game the imitation's own game rules declare (on the ten cards, before the skat; on the twelve,
+after it), as when the rule set is played.</li>
 <li><strong>Imitation</strong>: per section, decision trees of up to 32 leaves are grown greedily
 over a fixed list of conditions and actions of the rule language; every tree is a rule list
 (the rules of a node's yes side, with its test, before those of its no side; the last leaf the
@@ -196,12 +199,15 @@ default), pruned of rules that do not help, with exact bits in the code of the r
 referee's interpreter, decides as the engine did (for the game rules the lower of bids and
 declarations).</li>
 <li><strong>Behavioural bits</strong> at level q: per section the rule list with the fewest bits
-whose agreement is at least q, charged as the league charges a rule set. The level is
+whose agreement on the validation deals is at least q, charged as the league charges a rule set.
+Its agreement on the test deals, which play no part in the choice, is what the tables show, with
+a 95% interval; with few deals in the bidding and full leagues it is wide. The level is
 <strong>90%</strong> (95% is also reported); "&gt;" marks an engine that does not reach it within
 the size cap (then its best imitation counts).</li>
 <li><strong>Distilled Δ</strong>: the rule set of the 90% level, played in the same league on the
 same deals, against the engine's own difference to the house agent there: how much of its
-strength the imitation keeps. The distilled rule sets are on the submission pages; they are rule
+strength the imitation keeps. Three quarters of these deals are those it was fitted on, so the
+figure is optimistic for deals it has not seen. The distilled rule sets are on the submission pages; they are rule
 files that can be played.</li>
 </ul>
 <p>The behavioural bits are in the same code as the exact bits of rule sets, but measure what an

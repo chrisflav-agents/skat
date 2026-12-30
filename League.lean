@@ -1098,11 +1098,14 @@ def distillMarkdown (res : Json) : String := Id.run do
       let secs := match get lg ["sections"] with | .obj kvs => kvs.toList | _ => []
       let agree := ", ".intercalate (secs.map fun (k, sec) =>
         let pt := get sec ["levels", primary]
-        s!"{k} {fmt (get pt ["test"])} ({fmt (get pt ["rules"])} rules)")
+        let ci := match get pt ["test_ci"] with
+          | .arr #[lo, hi] => s!" [{fmt lo}, {fmt hi}]"
+          | _ => ""
+        s!"{k} {fmt (get pt ["test"])}{ci} ({fmt (get pt ["rules"])} rules)")
       let d (j : Json) : String := if j == .null then "–" else s!"{fmt (get j ["mean"])} ± {fmt (get j ["stderr"])}"
       rows := rows.push ([name, l] ++ bits ++ [agree, d (get lg ["engine", "diff"]), d (get lg ["levels", primary, "diff"])])
   let header := ["Engine", "League"] ++ Distill.levels.toList.map (fun q => s!"Bits at {Distill.levelKey q}%") ++
-    [s!"Agreement at {primary}% (held out)", "Engine Δ/game", "Distilled Δ/game"]
+    [s!"Agreement at {primary}% (test deals, 95% interval)", "Engine Δ/game", "Distilled Δ/game"]
   return "## Behavioural complexity\n\n" ++ table header rows
 
 /-- `distill`: the behavioural complexity of the engines (`Skat.League.Distill`). -/

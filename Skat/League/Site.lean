@@ -942,6 +942,12 @@ def behaviouralCell (p : Json) : String :=
       esc (fmt (get p ["behavioural", "bits"]))) (some b)
   | none => cell "–"
 
+/-- A 95% interval of an agreement, ` [lo–hi%]` (empty if there is none). -/
+def ciText (ci : Json) : String :=
+  match (arr ci).map num? with
+  | #[some lo, some hi] => s!" [{rnd (100.0 * lo)}–{rnd (100.0 * hi)}%]"
+  | _ => ""
+
 /-- The chart's data: every participant with its complexity, rating and difference to the best
 engine; with `skat-league distill` also its behavioural bits, their agreement and the difference
 to the house agent of the distilled rule set (next to the engine's on the same deals). -/
@@ -966,7 +972,7 @@ def complexityTable (root : String) (cx : Json) : String :=
       (if !distilled then [] else if b == .null then [cell "–", cell "–", cell "–", cell "–"] else
         [behaviouralCell p,
          (match num? (get b ["agreement"]) with
-          | some a => cell s!"{rnd (100.0 * a)}%" (some a)
+          | some a => cell (s!"{rnd (100.0 * a)}%" ++ ciText (get b ["agreement_ci"])) (some a)
           | none => cell "–"),
          cell (esc (diffText (get b ["distilled_diff"]))) (num? (get b ["distilled_diff", "mean"])),
          cell (esc (diffText (get b ["engine_diff"]))) (num? (get b ["engine_diff", "mean"]))]))
@@ -1000,22 +1006,29 @@ def distillTable (root : String) (run : Json) (l : String) : String := Id.run do
           let a := (num? (get pt ["test"])).getD 0.0
           cell s!"{rnd (100.0 * a)}% · {esc (fmt (get pt ["bits"]))}" (some a)
       let samples := get sec ["samples"]
-      let n := if get samples ["test"] != .null then s!"{fmt (get samples ["train"])} / {fmt (get samples ["test"])}"
-        else " · ".intercalate ((fields samples).map fun (kind, x) => s!"{kind} {fmt (get x ["train"])} / {fmt (get x ["test"])}")
+      let split (x : Json) : String := s!"{fmt (get x ["train"])} / {fmt (get x ["valid"])} / {fmt (get x ["test"])}"
+      let n := if get samples ["test"] != .null then split samples
+        else " · ".intercalate ((fields samples).map fun (kind, x) => s!"{kind} {split x}")
       rows := rows.push ([cell (participantHtml root (str (get e ["name"]))), cell (esc k), textCell (esc n)] ++
         budgets.toList.map upTo ++
         levels.toList.map fun q =>
           let pt := get sec ["levels", q]
           if pt == .null then cell "–" else
-          cell ((if get pt ["reached"] == .bool true then "" else "&gt; ") ++ esc (fmt (get pt ["bits"]))) (num? (get pt ["bits"])))
+          let test := match num? (get pt ["test"]) with
+            | some a => s!" · {rnd (100.0 * a)}%" ++ ciText (get pt ["test_ci"])
+            | none => ""
+          cell ((if get pt ["reached"] == .bool true then "" else "&gt; ") ++ esc (fmt (get pt ["bits"])) ++ test)
+            (num? (get pt ["bits"])))
   return "<h3>Agreement against size</h3>\n" ++
     "<p class=\"muted\">The decisions of every engine, imitated by rule lists of the rule language with at most so " ++
-    "many rules (grown as decision trees): the share of the decisions of held-out deals they agree on (for the game " ++
+    "many rules (grown as decision trees): the share of the decisions of the test deals they agree on (for the game " ++
     "rules, the lower of bids and declarations), and their bits. 0: no rules of the section, the fixed last resort " ++
-    s!"decides. The behavioural bits of the league add up the sections at each level; see <a href=\"{root}methods.html#behavioural\">Methods</a>.</p>\n" ++
-    table (["Engine", "Section", "Decisions (training / held out)"] ++
+    "decides. The rule list of a level is the one with the fewest bits that reaches it on the validation deals; " ++
+    "its agreement on the test deals, which play no part in the choice, is given with a 95% interval. " ++
+    s!"The behavioural bits of the league add up the sections at each level; see <a href=\"{root}methods.html#behavioural\">Methods</a>.</p>\n" ++
+    table (["Engine", "Section", "Decisions (training / validation / test)"] ++
       budgets.toList.map (fun n => if n == 0 then "No rules" else if n == 1 then "1 rule" else s!"≤ {n} rules") ++
-      levels.toList.map (fun q => s!"Bits at {q}%")) rows
+      levels.toList.map (fun q => s!"Bits at {q}% · test agreement")) rows
 
 def complexityBlurb (root : String) : String :=
   "<p class=\"muted\">Complexity against strength. A rule set's complexity is exact: the bits of the " ++
