@@ -1,0 +1,8 @@
+; author: Skat leaderboard
+; About the smallest rule set that plays at all: bid the long suit game with
+; six trumps, play the lowest legal card.
+(game
+  (when (>= (count (and hand trumps)) 6) long-suit)
+  (default pass))
+(play
+  (default legal))

@@ -417,6 +417,9 @@ deriving Inhabited
 structure Entry where
   name : String
   source : Source
+  /-- A rule set (`kind = "rules"`): the rule file, in the repository of `source` (`file`) or
+  given by `path` itself. `none` for a program. -/
+  rules : Option String := none
 deriving Inhabited
 
 private def isHex (s : String) : Bool := s.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
@@ -436,13 +439,23 @@ def parseRegistry (text : String) : Except String (Array Entry) := do
     let some name := t.str? "name" | throw "a submission without name"
     checkName "[[submission]]" name
     if out.any (·.name == name) then throw s!"duplicate submission {name}"
-    match t.str? "path", t.str? "repo", t.str? "rev" with
-    | some p, none, none => out := out.push { name, source := .path p }
-    | none, some url, some rev =>
+    let rules ← match t.str? "kind" with
+      | none | some "program" => pure false
+      | some "rules" => pure true
+      | some k => throw s!"{name}: unknown kind {k} (program or rules)"
+    match t.str? "path", t.str? "repo", t.str? "rev", t.str? "file" with
+    | some p, none, none, none =>
+      out := out.push { name, source := .path p, rules := if rules then some p else none }
+    | none, some url, some rev, file =>
       if !isGitHubUrl url then throw s!"{name}: repo must be https://github.com/<owner>/<repo>"
       if rev.length != 40 || !isHex rev then throw s!"{name}: rev must be a full commit SHA"
-      out := out.push { name, source := .repo url rev }
-    | _, _, _ => throw s!"{name}: give either path, or repo and rev"
+      if rules && file.isNone then throw s!"{name}: a rule set in a repository needs its file"
+      if let some f := file then
+        if f.startsWith "/" || (f.splitOn "/").any (fun c => c.isEmpty || c == "." || c == "..") then
+          throw s!"{name}: file must be a plain relative path"
+      if !rules && file.isSome then throw s!"{name}: file is only for rule sets (kind = \"rules\")"
+      out := out.push { name, source := .repo url rev, rules := file }
+    | _, _, _, _ => throw s!"{name}: give either path, or repo and rev"
   return out
 
 /-- Same source? -/
@@ -453,7 +466,7 @@ def Source.same : Source → Source → Bool
 
 /-- The entries of `new` that are not in `old` or have another source there (added or bumped). -/
 def changedEntries (old new : Array Entry) : Array Entry :=
-  new.filter fun e => !old.any fun o => o.name == e.name && o.source.same e.source
+  new.filter fun e => !old.any fun o => o.name == e.name && o.source.same e.source && o.rules == e.rules
 
 /-! ## Fetching and building -/
 
@@ -468,9 +481,10 @@ private def git (args : Array String) (dir : System.FilePath) : IO Unit := do
 Check out a registry entry at its pinned commit under `cache`, without
 submodules and without running anything from it. Returns the directory.
 -/
-def fetchEntry (cache : System.FilePath) (name url rev : String) : IO System.FilePath := do
+def fetchEntry (cache : System.FilePath) (name url rev : String) (marker : String := manifestFile) :
+    IO System.FilePath := do
   let dir := cache / s!"{name}-{rev.take 12}"
-  if ← (dir / manifestFile).pathExists then return dir
+  if ← (dir / marker).pathExists then return dir
   IO.FS.createDirAll dir
   git #["init", "-q"] dir
   git #["-c", "protocol.file.allow=never", "fetch", "-q", "--depth", "1", url, rev] dir
@@ -481,7 +495,7 @@ def fetchEntry (cache : System.FilePath) (name url rev : String) : IO System.Fil
 def entryDir (root cache : System.FilePath) (e : Entry) : IO System.FilePath :=
   match e.source with
   | .path p => pure (root / p)
-  | .repo url rev => fetchEntry cache e.name url rev
+  | .repo url rev => fetchEntry cache e.name url rev (e.rules.getD manifestFile)
 
 /-! ## Code size -/
 

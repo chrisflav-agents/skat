@@ -20,15 +20,16 @@ lake test         # skat-test
 | `skat-test` | the test suite: rules, scoring, the solver against brute force, sampling, games, the protocol |
 | `skat-bench` | solver benchmark; the checksum must not change when the solver is optimized |
 | `skat-eval` | replay and evaluation against ISS game records, export of training data (`scripts/train.py`) |
-| `skat-league` | the harness of the engine leaderboard: leagues, conformance, tournaments and their ratings; play against engines in the browser (`play`) |
+| `skat-league` | the harness of the engine leaderboard: leagues, conformance, tournaments and their ratings; play against engines in the browser (`play`); check rule sets (`rules`) |
 | `skat-site` | the leaderboard website, generated from the harness's results |
 | `reference-solver`, `skat-house` | the leaderboard entries of this repository (`examples/`) |
 
 The library lives in `Skat/`: cards and rules (`Card`, `Rules`, `Contract`, `State`), the engine
 (`Engine`, `Agent`, `Knowledge`), the open-hand solver (`Solver`), duplicate matches (`Arena`), the
 AIs (`AI/`: heuristics, PIMC, inference, bidding, value networks), ISS records (`Iss`), the web
-table (`Web`), the leaderboard protocol (`Protocol`), SDK (`Sdk`) and harness (`League/`, with
-`League/Play` for playing in the browser over the small HTTP server of `Http`).
+table (`Web`), the leaderboard protocol (`Protocol`), SDK (`Sdk`), the rule language of rule-based
+engines (`RuleSet/`) and harness (`League/`, with `League/Play` for playing in the browser over the
+small HTTP server of `Http`).
 
 The Haskell implementation this project started from was removed in favour of the Lean one; it
 can be found in the history up to commit `cf8c2bb`.
@@ -139,6 +140,33 @@ more than `--max-games` (default 20,000):
 
 The **house agent** (`Skat/AI/House.lean`) bids by rules of thumb and plays by perfect
 information Monte Carlo with 8 worlds per card; it is deterministic for a seed.
+
+### Rule-based engines
+
+A **rule set** is an engine of another kind: ordered rules `condition → action` for the game
+choice, hand games, the discard and the card play, over a fixed vocabulary of what the seat can
+see, written in a small language and interpreted by the referee itself (no process, no
+container; an illegal action falls through to the next rule). Its **complexity** is exact: the
+length in bits of its code word in a prefix code of the syntax tree, per league the sections it
+plays there. The site plots complexity against rating and against the difference to the best
+engine per league, with the Pareto frontier of the rule sets (other engines at 8 × the gzip
+bytes of their source, a side figure of another kind). Rule files come from anyone's
+repository, so the referee bounds their size, nodes, nesting and rules, and the steps of every
+decision. [docs/rules.md](docs/rules.md) defines the
+language and the code; [`rules/`](rules) has classic rules of thumb of 56 to 1767 bits:
+
+```sh
+.lake/build/bin/skat-league rules rules/*.skr          # check them, print rules and bits
+.lake/build/bin/skat-league run --rules rules/classic.skr --deals 20 --parallel 8
+.lake/build/bin/skat-league play --engine rules:rules/classic.skr
+```
+
+A rule set enters the leaderboard as a registry entry with `kind = "rules"` and the `path` of
+its file here, or `repo`, `rev` and the `file` in that repository; `--rules rules/classic.skr`
+names it `rules-classic`, like its registry entry. Rule sets are participants of the tournament
+like any other and take their part of its time budget: `skat-league plan` counts them among
+the entries (whose pairs grow with the square of their number) but charges them no build and
+no open league.
 
 ### Submitting
 
@@ -313,7 +341,8 @@ deal, pair and game type; the workflow keeps the shards as artifacts for 90 days
   tournament shards, the fetch of the published history, the download of assets
   against a local HTTPS stand-in for GitHub (`tests/assets/test.sh`), the pull request comment (`tests/pr-comment`) and the container path of the harness against the mock
   `tests/mock-docker/docker`, and sessions of `skat-league play` with a scripted browser, in
-  `lake test` and in `tests/play/test.sh`), conformance and a smoke run of the examples, a check that a tournament in three shards
+  `lake test` and in `tests/play/test.sh`), conformance and a smoke run of the examples and of a rule set, a tournament with rule sets in
+  two shards and the site's complexity chart of it, a check that a tournament in three shards
   merges to the same results as in one piece, and a job with real
   Docker that runs the examples, `tests/sandbox-probe` and `tests/memory-hog` in the sandbox.
 - **`leaderboard.yml`** (weekly, every push to `master` that changes more than documentation,

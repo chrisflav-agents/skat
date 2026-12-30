@@ -1,6 +1,7 @@
 import Skat.League.Run
 import Skat.League.Rating
 import Skat.League.Ranking
+import Skat.League.Complexity
 
 /-!
 # Tournaments
@@ -633,7 +634,8 @@ def merge (shards : Array Json) (records : Bool := false) : Except String Json :
        ("build_seconds", Lean.toJson (es.foldl (fun acc x => max acc (natOf (get x ["build_seconds"]))) 0)),
        ("leagues", Json.mkObj leagues)]))
   let leagues := (matchLeagues.filter s.leagues.contains).toList.map fun l =>
-    (l, leagueJson s l (participants l ok) outs)
+    let lg := leagueJson s l (participants l ok) outs
+    (l, lg.setObjVal! "complexity" (Complexity.json l lg merged))
   let dates := (byIndex.map (fun x => strOf (get x ["date"]))).qsort (· < ·)
   let games ← if records then do
       let rows ← gameRecords expected outs
@@ -687,10 +689,13 @@ def pooledSd (league : Json) : Option Float :=
   if den == 0 then none else some (Float.sqrt (num / den.toFloat))
 
 /--
-Deals per league and shards for a tournament of `entries` registry entries.
-`previous` is the last tournament's results (or `null`).
+Deals per league and shards for a tournament of `entries` registry entries, of
+which `ruleSets` are rule sets. `previous` is the last tournament's results (or
+`null`). Rule sets are participants like any other, so they add pairs to every
+match league; they are not built and play no open league, so they add no setup.
 -/
-def plan (o : PlanOptions) (leagues games : Array String) (entries : Nat) (previous : Json) : Json := Id.run do
+def plan (o : PlanOptions) (leagues games : Array String) (entries : Nat) (previous : Json)
+    (ruleSets : Nat := 0) : Json := Id.run do
   let mut deals : Array (String × Nat) := #[]
   let mut basis : List (String × Json) := []
   let mut perDeal : Array Float := #[]
@@ -729,7 +734,7 @@ def plan (o : PlanOptions) (leagues games : Array String) (entries : Nat) (previ
     | .null => o.openSeconds
     | v => floatOf v
   let total := o.shardHours * 3600.0
-  let setup := entries.toFloat * (build + openSecs)
+  let setup := (entries - ruleSets).toFloat * (build + openSecs)
   -- the matches keep at least a quarter of the time, however long the builds take
   let budget := max (total / 4.0) (total - setup) * (max 1 o.parallel).toFloat
   let need := ((units deals).toFloat * secs / budget).ceil.toUInt64.toNat
@@ -762,6 +767,14 @@ structure Entrant where
   sub : Submission
   /-- One counter per match league. -/
   tallies : Array (String × Tally)
+  /-- A rule set, interpreted by the referee (`sub` then only keeps the times). -/
+  rules : Option RuleSet.RuleSet := none
+
+/-- The agents of an entrant in a league with counters `tally`. -/
+def Entrant.factory (e : Entrant) (tally : Tally) (bidding play : Bool) : AgentFactory :=
+  match e.rules with
+  | some rs => rulesFactory e.name rs e.sub.stats tally bidding play
+  | none => fun seed => do seatAgent e.sub e.hello tally seed (← houseAgent seed) bidding play
 
 /-- Run `f` on every item with `parallel` workers; the results in item order. -/
 def pool {α β : Type} [Inhabited β] (items : Array α) (parallel : Nat) (f : α → IO β) :
@@ -788,7 +801,7 @@ def runLeague (s : Settings) (l : String) (js : Array Job) (entrants : Array Ent
     if n == houseName then return houseAgent
     let some e := entrants.find? (·.name == n) | throw (IO.userError s!"unknown participant {n}")
     let some tally := (e.tallies.find? (·.1 == l)).map (·.2) | throw (IO.userError s!"no tally for {l}")
-    return fun seed => do seatAgent e.sub e.hello tally seed (← houseAgent seed) (l != "play") (l != "bidding")
+    return e.factory tally (l != "play") (l != "bidding")
   let items := js.zipIdx.flatMap fun (j, k) => ((List.range (j.hi - j.lo)).toArray.map (k, j.lo + ·))
   let done ← IO.mkRef 0
   let res ← pool items parallel fun (k, i) => do

@@ -9,7 +9,9 @@
 #   repo = "https://github.com/<owner>/<repo>"
 #   rev = "<full commit SHA>"
 #
-# Entries of this repository give a path instead.
+# Entries of this repository give a path instead. A rule set (docs/rules.md)
+# has kind = "rules" and the path of its file, or repo, rev and the file in
+# that repository (file = "rules/mine.skr").
 
 [[submission]]
 name = "reference-solver"
@@ -37,3 +39,25 @@ rev = "c3ce10fbe4910dc16c6a590c0b0be67b4d947229"
 name = "skat-ai"
 repo = "https://github.com/chrisflav/skat-ai"
 rev = "424bcfe94090b0831545769494ee7ece46c2d238"
+
+# Rule sets (docs/rules.md): interpreted by the referee, no container.
+
+[[submission]]
+name = "rules-minimal"
+kind = "rules"
+path = "rules/minimal.skr"
+
+[[submission]]
+name = "rules-trump-out"
+kind = "rules"
+path = "rules/trump-out.skr"
+
+[[submission]]
+name = "rules-classic"
+kind = "rules"
+path = "rules/classic.skr"
+
+[[submission]]
+name = "rules-club-player"
+kind = "rules"
+path = "rules/club-player.skr"

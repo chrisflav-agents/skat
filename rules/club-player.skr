@@ -1,0 +1,51 @@
+; author: Skat leaderboard
+; The classic rules with more care: hand games with very strong hands, null
+; only with sevens and eights, the declarer keeps a trump for the end,
+; defenders lead into the declarer's void suits and keep their aces.
+(game
+  (when (and (>= (count (and hand jacks)) 3) (>= (count (and hand aces)) 2)) grand)
+  (when (and (>= (count (and hand jacks)) 2) (>= (count (and hand aces)) 3) (>= (count (and hand tens)) 2)) grand)
+  (when (and (>= (count (and hand trumps)) 5) (>= (count (and hand (or jacks aces))) 3)) long-suit)
+  (when (and (>= (count (and hand trumps)) 6) (>= (count (and hand jacks)) 1)) long-suit)
+  (when (>= (count (and hand trumps)) 7) long-suit)
+  (when (and (= (count (and hand (or aces kings tens queens))) 0) (>= (count (and hand (or sevens eights))) 4)) null)
+  (default pass))
+(hand
+  (when (and (>= (count (and hand trumps)) 8) (>= (count (and hand jacks)) 3)) hand)
+  (when (and grand-game (= (count (and hand jacks)) 4) (>= (count (and hand aces)) 3)) hand)
+  (default pickup))
+(discard
+  ; never a trump: the only card of a plain suit unless it is an ace, the richer of two plain
+  ; cards of a suit (aces aside), else the poorest plain card
+  (when (= (count (shortest (minus hand trumps))) 1) (richest (minus (shortest (minus hand trumps)) aces)))
+  (when (= (count (shortest (minus hand (or trumps aces)))) 2) (richest (shortest (minus hand (or trumps aces)))))
+  (default (poorest (minus hand trumps))))
+(play
+  ; null declarer: duck, lead the lowest of the shortest suit
+  (when (and null-game declarer) (highest (minus legal beats)))
+  (when (and null-game declarer) (lowest (shortest legal)))
+  ; null defender: let the declarer take it, lead low singletons
+  (when (and null-game leading) (lowest (shortest legal)))
+  (when null-game (highest (minus legal beats)))
+  (when null-game (lowest legal))
+  ; declarer: cash master trumps, draw trumps while two or more are out
+  (when (and declarer leading (any (and hand trumps masters)) (any (and out trumps))) (highest (and hand trumps)))
+  (when (and declarer leading (>= (count (and out trumps)) 2) (>= (count (and hand trumps)) 2)) (highest (and hand trumps)))
+  ; declarer: aces and other sure winners, then the long suit
+  (when (and declarer leading) (richest (minus (and hand masters) trumps)))
+  (when (and declarer leading) (lowest (longest (minus hand trumps))))
+  ; defender: lead into the declarer's void suits is bad: avoid them, cash aces
+  (when leading (richest (minus (and hand masters aces) (or trumps declarer-void))))
+  (when leading (lowest (longest (minus hand (or trumps declarer-void)))))
+  (when leading (lowest legal))
+  ; Schmieren onto the partner's safe trick
+  (when (and partner-winning (not declarer-to-play)) (richest (minus legal jacks)))
+  ; partner winning, declarer still to play: keep the points
+  (when partner-winning (poorest legal))
+  ; last seat: win cheaply, else throw the poorest
+  (when last (lowest (and legal beats)))
+  ; middle seat with the declarer behind: a sure winner
+  (when (any (and legal beats masters)) (lowest (and legal beats masters)))
+  ; declarer in the middle seat: win if the trick is rich
+  (when (and declarer (>= (points trick) 10)) (lowest (and legal beats)))
+  (default (poorest legal)))

@@ -1,0 +1,14 @@
+; author: Skat leaderboard
+; Two classic rules of thumb: as declarer, draw the trumps; otherwise take the
+; trick if you can, else throw your poorest card.
+(game
+  (when (>= (count (and hand trumps)) 5) long-suit)
+  (default pass))
+(discard
+  (default (poorest (minus hand trumps))))
+(play
+  ; trump out as declarer while the defenders hold trumps
+  (when (and declarer leading (any (and out trumps))) (highest (and hand trumps)))
+  ; take the trick with the highest card that beats it
+  (when (any (and legal beats)) (highest (and legal beats)))
+  (default (poorest legal)))

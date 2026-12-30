@@ -568,6 +568,6 @@ def entrantFactory (ps : Array Tournament.Participant) (entrants : Array Tournam
   if p.hello.isNone then return houseAgent
   let some e := entrants.find? (·.name == p.name) | throw (IO.userError s!"unknown participant {p.name}")
   let some tally := (e.tallies.find? (·.1 == "play")).map (·.2) | throw (IO.userError "no tally for play")
-  return fun seed => do seatAgent e.sub e.hello tally seed (← houseAgent seed) false true
+  return e.factory tally false true
 
 end Skat.League.CrossPlay

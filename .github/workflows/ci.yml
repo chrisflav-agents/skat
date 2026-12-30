@@ -52,13 +52,19 @@ jobs:
             exit 1
           fi
 
+      # The example rule sets parse (their bits are pinned by `lake test`).
+      - name: Rule sets
+        run: |
+          .lake/build/bin/skat-league rules rules/*.skr >> "$GITHUB_STEP_SUMMARY"
+          .lake/build/bin/skat-league conformance --rules rules/classic.skr
+
       # Only the submissions of this repository: CI never runs code of the
       # remote registry entries.
       - name: League smoke run
         run: |
           .lake/build/bin/skat-league run --no-build --positions 3 --deals 1 \
             --path examples/reference-solver --path examples/house --path examples/random-python \
-            --path tests/assets/submission --json results.json --markdown results.md
+            --path tests/assets/submission --rules rules/classic.skr --json results.json --markdown results.md
           cat results.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Cross-play smoke run
@@ -123,9 +129,30 @@ jobs:
           for p in 1 3; do
             .lake/build/bin/skat-league run --no-build --quiet --leagues play,full \
               --games suit,null --deals 3 --parallel "$p" \
-              --path examples/house --path examples/random-python --json "parallel-$p.json" > /dev/null
+              --path examples/house --path examples/random-python --rules rules/classic.skr \
+              --json "parallel-$p.json" > /dev/null
           done
           python3 -I scripts/compare_results.py parallel-1.json parallel-3.json
+
+      # Rule sets in a tournament of two shards: the complexity of every league,
+      # and the site's chart of it.
+      - name: Tournament with rule sets
+        run: |
+          mkdir -p rshards
+          for k in 0 1; do
+            .lake/build/bin/skat-league tournament --no-build --quiet --leagues play,bidding \
+              --games suit --deals 1 --chunk 1 --boot 50 --parallel 3 \
+              --path examples/random-python --rules rules/minimal.skr --rules rules/classic.skr \
+              --shard "$k/2" --json "rshards/$k.json"
+          done
+          .lake/build/bin/skat-league merge --shards rshards --json rules.json --markdown rules.md
+          cat rules.md >> "$GITHUB_STEP_SUMMARY"
+          jq -e '.tournament.leagues.play.complexity.points | length == 4' rules.json
+          jq -e '[.tournament.leagues.bidding.complexity.points[] | select(.kind == "rules" and .exact)] | length == 2' rules.json
+          mkdir -p "$RUNNER_TEMP/rules-runs"
+          cp rules.json "$RUNNER_TEMP/rules-runs/rules.json"
+          .lake/build/bin/skat-site --runs "$RUNNER_TEMP/rules-runs" --out "$RUNNER_TEMP/rules-site"
+          grep -q 'class="frontier"' "$RUNNER_TEMP/rules-site/complexity.html"
 
   # The sandbox with real Docker: the example submissions are built into images
   # and run in containers, the probe checks the isolation from inside, and a
