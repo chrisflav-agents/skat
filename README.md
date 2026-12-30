@@ -361,7 +361,9 @@ deal, pair and game type; the workflow keeps the shards as artifacts for 90 days
   `tests/mock-docker/docker`, and sessions of `skat-league play` with a scripted browser, in
   `lake test` and in `tests/play/test.sh`), conformance and a smoke run of the examples and of a rule set, a tournament with rule sets in
   two shards with their behavioural complexity (`skat-league distill`, whose rule sets must
-  parse) and the site's complexity chart of it, a check that a tournament in three shards
+  parse) and the site's complexity chart of it, a tiny search of the frontier (`skat-league
+  frontier`) whose rule sets and those of `rules/frontier` must parse and pass the check of
+  `merge --frontier` in full, a check that a tournament in three shards
   merges to the same results as in one piece, and a job with real
   Docker that runs the examples, `tests/sandbox-probe` and `tests/memory-hog` in the sandbox.
 - **`leaderboard.yml`** (weekly, every push to `master` that changes more than documentation,
@@ -372,11 +374,18 @@ deal, pair and game type; the workflow keeps the shards as artifacts for 90 days
   secrets) and uploads the raw results of its jobs; the `distill` job, next to them and in
   the same sandbox, measures the behavioural complexity of every registry entry and the house
   agent (`skat-league distill`, written after every engine, so a run cut short keeps those
-  done) and reports the SHA-256 of its results as a job output; the `site` job, which runs no
+  done) and reports the SHA-256 of its results as a job output; the `frontier` job, only when
+  dispatched with `frontier`, runs no submission code at all (only the house agent and the rule
+  sets of the repository): it searches the frontier of the rule language (`skat-league
+  frontier`) and reports the SHA-256 of its results in the same way, with the rule sets in its
+  artifact to be committed to `rules/frontier` by hand; the `site` job, which runs no
   submission code, runs once every shard succeeded, whatever the `distill` job did, and merges
   the shards (`skat-league merge` fails if a job is missing) with the behavioural complexity
   (`--distill`) only if its file matches that hash, is at most 32 MiB and merges (else
-  without it, saying why in the summary), adds the results to the history and builds the site
+  without it, saying why in the summary) and the searched frontier (`--frontier`: the frontier
+  job's if its file matches its hash, else `rules/frontier/frontier.json`; merge leaves out every
+  rule set that does not parse, enter its league or have the bits it says within its budget),
+  adds the results to the history and builds the site
   (`scripts/fetch_published_runs.sh`, tested by `tests/fetch-runs/test.sh`: a new history starts
   only when dispatched with `fresh-history`, or if the site answers 404 for `data/runs.json` and
   no Leaderboard run has succeeded before; every request carries the run id as a query, so the
