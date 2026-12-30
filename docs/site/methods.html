@@ -217,6 +217,44 @@ files that can be played.</li>
 engine does on the positions it meets, within the vocabulary, not its program: they are marked as
 such (diamonds in the charts) and never on the frontier of the rule sets.</p>
 
+<h2 id="frontier">The searched frontier</h2>
+<p>The charts plot the rule sets that were submitted; <code>skat-league frontier</code> searches the
+rule language for the frontier itself: for a ladder of budgets of bits per league (8 to 1024 bits in
+the play and bidding leagues, 16 to 2048 in the full league), the strongest rule set the league charges
+at most that many bits for. It is drawn as a line of triangles in the complexity chart of each league,
+with the best rule set of every budget as a rule file in <code>rules/frontier/</code>.</p>
+<ul>
+<li><strong>Teachers</strong>: the card play of games the house agent plays against itself, every
+decision labelled by the open-hand solver with the cards of the best value for the seat's side (it
+knows every hand); the house agent's own bidding, hand game, discard and declaration.</li>
+<li><strong>Induction</strong>: decision trees grown on the labelled decisions, as the distillation grows
+them, against the best actions instead of an engine's own; for each budget the induced rule lists that
+agree best within it, the classic rule sets that fit it and the best rule set of the budget below are
+the seeds.</li>
+<li><strong>Search</strong>: from the best seed, a local search: every generation a few mutants within the
+budget (rules added from the vocabulary or from the induced trees, removed, swapped; conditions
+replaced, extended, shortened, negated; actions and defaults replaced; constants changed by 1 or 2;
+optional sections added or dropped), each scored by a duplicate match against the house agent on
+training deals; the best is kept if it scores higher, or as high with no more bits. At the end,
+what does not lower the score is dropped.</li>
+<li><strong>Evaluation</strong>: every budget's rule set and the classic rule sets play the league on fresh
+deals, which play no part in the search; the line is their difference to the house agent per seat-game
+there, with a 95% interval, and the classic rule sets on the same deals are the landmarks of the table.</li>
+</ul>
+<p>Everything is deterministic given the seed, and the runtime is bounded by the deals, budgets,
+generations and mutants, not by a clock. The house agent's card play is remembered by its view and
+the state of its generator, all it depends on: the matches of a search meet the same views again and
+again.</p>
+<p>Limitations: the line is a <strong>lower bound</strong> of the true frontier, a local optimum of the
+search, so a submitted rule set above it is a better rule of thumb than the search found. The
+<strong>vocabulary</strong> of the search (the conditions and actions of the induction, and their constants)
+decides what it can find, while the code of the language is the yardstick of the bits. The training
+deals decide the search, which favours rule sets that are lucky on them: the fresh deals measure the
+strength without that bias, but with a standard error of a few points per seat-game, so neighbouring
+budgets are often not told apart and the line need not rise everywhere. The line is measured on other
+deals than the tournament, so it compares exactly with the landmarks of its table and only roughly with
+the ratings.</p>
+
 <h2 id="fairness">Fair play and how it is enforced</h2>
 <p>Every submission is built into a container image and every process of it runs in a container
 of its own (<code>--sandbox docker</code>):</p>

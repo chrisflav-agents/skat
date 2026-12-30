@@ -210,7 +210,10 @@ frontier (also --leagues, --games, --seed, --parallel, --json, --markdown, --max
                      rules/classic.skr, rules/club-player.skr)
   --out DIR          the rule sets as DIR/LEAGUE-BUDGET.skr and the results as
                      DIR/frontier.json unless --json (default rules/frontier)
-  merge takes --frontier FILE: its results, checked, go into the results (and the site)
+  merge and tournament take --frontier FILE: its results, checked (every rule set must parse,
+                     enter its league and have the bits it says within its budget; what does
+                     not is left out, and a file that is not such results is), go into the
+                     results and the site
 
 play:
   --engine SPEC      an engine: a registry name, path:DIR, rules:FILE or builtin:house (repeatable, at most
@@ -782,6 +785,22 @@ def tournamentMarkdown (res : Json) : String := Id.run do
              if get r ["pareto_rules"] == Json.bool true then "yes" else ""])
   return out
 
+/-- The largest results of `frontier` that `merge` reads. -/
+def frontierMaxBytes : Nat := 4 * 1024 * 1024
+
+/-- The results of `skat-league frontier` in `f`, checked (`Frontier.checked`): only rule sets
+that parse, enter their league and have the bits they say, within their budget. -/
+def readFrontier (f : String) : IO (Except String Json) := do
+  try
+    let size := (← System.FilePath.metadata f).byteSize
+    if size > frontierMaxBytes.toUInt64 then return .error s!"{size} bytes, at most {frontierMaxBytes}"
+    match Json.parse (← IO.FS.readFile f) with
+    | .error e => return .error e
+    | .ok j => match Frontier.checked j with
+      | some fr => return .ok fr
+      | none => return .error "not the results of skat-league frontier"
+  catch e => return .error (toString e)
+
 def mergeAndWrite (o : Options) (shards : Array Json) : IO UInt32 := do
   let distill ← match o.distill with
     | some f => IO.ofExcept (Json.parse (← IO.FS.readFile f))
@@ -791,6 +810,12 @@ def mergeAndWrite (o : Options) (shards : Array Json) : IO UInt32 := do
   let res ← match Tournament.merge shards o.gameRecords distill with
     | .ok r => pure r
     | .error e => throw (IO.userError s!"merge: {e}")
+  let res ← match o.frontier with
+    | some f => do
+      match ← readFrontier f with
+      | .ok fr => pure (res.setObjVal! "frontier" fr)
+      | .error e => IO.eprintln s!"merge: leaving out the frontier of {f}: {e}"; pure res
+    | none => pure res
   if let some f := o.json then IO.FS.writeFile f (res.pretty ++ "\n")
   let c := get res ["config"]
   let strs (k : String) : Array String := match get c [k] with

@@ -392,6 +392,13 @@ def searchLeague (memo : HouseMemo) (s : Settings) (l : String) (landmarks : Arr
   let trainDeals := lookupD s.deals l 8
   let freshDeals := lookupD s.freshDeals l 24
   let sc ← cachedScore fun rs => do return score (← matchOf memo s l rs trainDeals s.trainSeed)
+  -- the rules of the induced rule lists, to insert whole
+  let listsOf {α : Type} [Inhabited α] (x : Option (Problem α × Array Distill.Point)) : Array (RuleList α) :=
+    match x with
+    | some (p, pts) => pts.filterMap (rulesOf p)
+    | none => #[]
+  let vocab : Vocab := { playRules := rulesOfLists SetE.render (listsOf playFit)
+                         gameRules := rulesOfLists (nameOf gameActs) (listsOf gameFit) }
   let marks := landmarks.filterMap fun (n, rs) =>
     let rs := restrictTo rs l
     if entersLeague rs l then some (n, rs) else none
@@ -401,8 +408,8 @@ def searchLeague (memo : HouseMemo) (s : Settings) (l : String) (landmarks : Arr
   let budgets := lookupD s.budgets l #[]
   for bits in budgets do
     let seeds := inducedSeeds teacher l bits ++ (marks.map fun (n, rs) => (n, rs)) ++
-      (match prev with | some c => #[(s!"budget below ({c.origin})", c.rs)] | none => #[])
-    let some r ← searchBudget sc {} l bits seeds { generations := s.generations, children := s.children, seed := s.seed }
+      (match prev with | some c => #[(c.origin, c.rs)] | none => #[])
+    let some r ← searchBudget sc vocab l bits seeds { generations := s.generations, children := s.children, seed := s.seed }
       | IO.eprintln s!"  {l} league, {bits} bits: no rule set fits"; continue
     IO.eprintln s!"  {l} league, {bits} bits: {r.best.bits} bits, {(Lean.toJson (round2 r.best.score)).compress} on the training deals \
       ({r.evaluations} matches, from {r.best.origin})"

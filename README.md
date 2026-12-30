@@ -20,7 +20,7 @@ lake test         # skat-test
 | `skat-test` | the test suite: rules, scoring, the solver against brute force, sampling, games, the protocol |
 | `skat-bench` | solver benchmark; the checksum must not change when the solver is optimized |
 | `skat-eval` | replay and evaluation against ISS game records, export of training data (`scripts/train.py`) |
-| `skat-league` | the harness of the engine leaderboard: leagues, conformance, tournaments and their ratings; play against engines in the browser (`play`); check rule sets (`rules`); the behavioural complexity of engines (`distill`) |
+| `skat-league` | the harness of the engine leaderboard: leagues, conformance, tournaments and their ratings; play against engines in the browser (`play`); check rule sets (`rules`); the behavioural complexity of engines (`distill`); search the rule language for the frontier (`frontier`) |
 | `skat-site` | the leaderboard website, generated from the harness's results |
 | `reference-solver`, `skat-house` | the leaderboard entries of this repository (`examples/`) |
 
@@ -171,6 +171,13 @@ rule file and its own strength (see [docs/rules.md](docs/rules.md#behavioural-co
 ```sh
 .lake/build/bin/skat-league distill --path examples/random-python --skr distilled --parallel 8
 ```
+
+The frontier of "complexity of the rule of thumb against strength" is also **searched** for:
+`skat-league frontier` finds, for budgets of 8 to 2048 bits, the strongest rule set within each
+(induced from solver-labelled decisions, then improved by a local search scored by duplicate
+matches against the house agent, and measured on fresh deals); the results are in
+[`rules/frontier/`](rules/frontier), drawn as a line in the site's complexity charts (see
+[docs/rules.md](docs/rules.md#the-searched-frontier)).
 
 A rule set enters the leaderboard as a registry entry with `kind = "rules"` and the `path` of
 its file here, or `repo`, `rev` and the `file` in that repository; `--rules rules/classic.skr`

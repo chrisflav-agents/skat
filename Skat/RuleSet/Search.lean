@@ -1,3 +1,4 @@
+import Std.Data.HashSet
 import Skat.RuleSet.Distill
 import Skat.RuleSet.Parse
 
@@ -21,6 +22,7 @@ A mutation changes one section the league asks for:
   conditions, or negate it;
 * replace a rule's action, or the default;
 * change a constant of a condition (a literal, by 1 or 2);
+* insert a whole rule of the rule lists induced from the teacher;
 * add or drop the optional `hand` and `discard` sections.
 
 Everything is deterministic: the mutations draw from a seeded generator.
@@ -117,7 +119,22 @@ structure Vocab where
   handActs : Array HandAct := Distill.handActions
   discardConds : Array Cond := Distill.discardConds
   discardActs : Array SetE := Distill.discardActions
+  /-- Whole rules to insert: those of the induced rule lists (`withRules`). -/
+  playRules : Array (Cond × SetE) := #[]
+  gameRules : Array (Cond × GameAct) := #[]
 deriving Inhabited
+
+/-- The distinct rules of rule lists, in order. -/
+def rulesOfLists {α : Type} (act : α → String) (ls : Array (RuleList α)) : Array (Cond × α) := Id.run do
+  let mut seen : Std.HashSet String := {}
+  let mut out := #[]
+  for l in ls do
+    for (c, a) in l.rules do
+      let k := c.render ++ " " ++ act a
+      if !seen.contains k then
+        seen := seen.insert k
+        out := out.push (c, a)
+  return out
 
 private def pick {α : Type} [Inhabited α] (xs : Array α) (g : Rng) : α × Rng :=
   if xs.isEmpty then (default, g) else
@@ -134,15 +151,16 @@ def ofConjuncts : List Cond → Cond
   | cs => .and cs
 
 /-- The kinds of mutation of a rule list (`mutateList`). -/
-def listMutations : Nat := 10
+def listMutations : Nat := 11
 
 /--
 Mutate a rule list with conditions from `conds` and actions from `acts`: one of
 `listMutations` kinds, drawn at random; a kind that does not apply (no rule to
-remove, no literal to change) adds a rule instead.
+remove, no literal to change) adds a rule instead. The last kind inserts one of
+`whole`, rules of induced rule lists, anywhere.
 -/
-def mutateList {α : Type} [Inhabited α] (conds : Array Cond) (acts : Array α) (l : RuleList α) (g : Rng) :
-    RuleList α × Rng := Id.run do
+def mutateList {α : Type} [Inhabited α] (conds : Array Cond) (acts : Array α) (l : RuleList α) (g : Rng)
+    (whole : Array (Cond × α) := #[]) : RuleList α × Rng := Id.run do
   let n := l.rules.size
   let (kind, g) := g.below listMutations
   let (i, g) := g.below (max 1 n)
@@ -151,6 +169,10 @@ def mutateList {α : Type} [Inhabited α] (conds : Array Cond) (acts : Array α)
   let add (g : Rng) : RuleList α × Rng :=
     let (j, g) := g.below (n + 1)
     ({ l with rules := l.rules.insertIdx! j (c, a) }, g)
+  if kind == 10 && !whole.isEmpty then
+    let (r, g) := pick whole g
+    let (j, g) := g.below (n + 1)
+    return ({ l with rules := l.rules.insertIdx! j r }, g)
   if n == 0 && kind != 0 && kind != 8 then return add g
   match kind with
   | 0 => return add g
@@ -176,7 +198,7 @@ def mutateList {α : Type} [Inhabited α] (conds : Array Cond) (acts : Array α)
     return ({ l with rules := l.rules.modify i fun (_, b) => (neg, b) }, g)
   | 7 => return ({ l with rules := l.rules.modify i fun (x, _) => (x, a) }, g)
   | 8 => return ({ l with default := a }, g)
-  | _ =>
+  | 9 =>
     let cond := l.rules[i]!.1
     if cond.lits == 0 then return ({ l with rules := l.rules.modify i fun (x, _) => (x, a) }, g)
     let (k, g) := g.below cond.lits
@@ -184,6 +206,7 @@ def mutateList {α : Type} [Inhabited α] (conds : Array Cond) (acts : Array α)
     let f : Nat → Nat := fun x => match d with
       | 0 => x + 1 | 1 => x + 2 | 2 => x - 1 | _ => x - 2
     return ({ l with rules := l.rules.modify i fun (x, b) => (x.mapLit f k, b) }, g)
+  | _ => return add g
 
 /-- A rule list of the default alone, drawn from `acts`. -/
 private def freshList {α : Type} [Inhabited α] (acts : Array α) (g : Rng) : RuleList α × Rng :=
@@ -202,7 +225,7 @@ def mutate (v : Vocab) (league : String) (rs : RuleSet) (g : Rng) : RuleSet × R
   match s with
   | "game" =>
     let l := rs.game.getD { default := .pass }
-    let (l, g) := mutateList v.gameConds v.gameActs l g
+    let (l, g) := mutateList v.gameConds v.gameActs l g v.gameRules
     return ({ rs with game := some l }, g)
   | "hand" =>
     match rs.hand with
@@ -220,7 +243,7 @@ def mutate (v : Vocab) (league : String) (rs : RuleSet) (g : Rng) : RuleSet × R
       return ({ rs with discard := some l }, g)
   | _ =>
     let l := rs.play.getD { default := .atom .legal }
-    let (l, g) := mutateList v.playConds v.playActs l g
+    let (l, g) := mutateList v.playConds v.playActs l g v.playRules
     return ({ rs with play := some l }, g)
 
 /--

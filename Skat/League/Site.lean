@@ -176,6 +176,9 @@ svg .engine { fill: var(--s2); stroke: var(--bg); stroke-width: 2; }
 svg .behavioural { fill: var(--s3); stroke: var(--bg); stroke-width: 2; }
 svg .behavioural.open { fill: var(--bg); stroke: var(--s3); }
 svg .whisker { stroke-width: 2; stroke-linecap: round; opacity: .45; }
+svg .searched { fill: none; stroke: var(--s4); stroke-width: 2; }
+svg .searched-mark { fill: var(--s4); stroke: var(--bg); stroke-width: 2; }
+.legend span.triangle::before { border-radius: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .legend span.square::before { border-radius: 0; }
 .legend span.diamond::before { border-radius: 0; transform: rotate(45deg) scale(.85); }
 pre.rules { background: var(--head); padding: .5rem .8rem; overflow-x: auto; font-size: .85rem; }
@@ -842,6 +845,28 @@ def marksOf (cx : Json) (ax : ComplexityAxis) : Array Mark :=
         | none => #[]
       own ++ beh
 
+/-- A point of the searched frontier (`skat-league frontier`): the best rule set found within
+`budget` bits, its bits and its difference to the house agent on fresh deals with a 95% interval. -/
+structure Searched where
+  budget : String
+  bits : Float
+  v : Float
+  lo : Float
+  hi : Float
+
+/-- The searched frontier of league `l` in the results, by bits. -/
+def searchedOf (run : Json) (l : String) : Array Searched :=
+  let pts := (arr (get run ["frontier", "leagues", l, "budgets"])).filterMap fun b => do
+    let bits ← num? (get b ["bits"])
+    let m ← num? (get b ["fresh", "mean"])
+    let se := (num? (get b ["fresh", "stderr"])).getD 0.0
+    return { budget := fmt (get b ["budget"]), bits, v := m, lo := m - 1.96 * se, hi := m + 1.96 * se }
+  pts.qsort fun a b => a.bits < b.bits
+
+/-- The landmarks of the searched frontier of league `l` (the classic rule sets): labelled in the charts. -/
+def landmarksOf (run : Json) (l : String) : Array String :=
+  (arr (get run ["frontier", "leagues", l, "landmarks"])).map (str <| get · ["name"])
+
 /--
 Description length against `ax` (the rating, or the difference to the best
 engine): rule sets (exact bits) as circles, other submissions (8 × gzip bytes)
@@ -849,16 +874,20 @@ as squares and their behavioural bits (the distilled rule set, `skat-league
 distill`) as diamonds, hollow if the level of agreement is not reached; on a
 logarithmic axis of bits, with the 95% interval; the Pareto frontier of the
 rule sets as a staircase (the best value with at most so many bits), the zero
-line dashed.
+line dashed; with `searched` the searched frontier as a line of triangles (on fresh
+deals, so its points are differences to the house agent like the ratings), and
+the `landmarks` always labelled.
 -/
-def complexityChart (l : String) (cx : Json) (ax : ComplexityAxis := ratingAxis) : String := Id.run do
+def complexityChart (l : String) (cx : Json) (ax : ComplexityAxis := ratingAxis) (searched : Array Searched := #[])
+    (landmarks : Array String := #[]) : String := Id.run do
   let ms := marksOf cx ax
-  if ms.isEmpty then return "<p class=\"muted\">No participant with a complexity in this league.</p>\n"
+  if ms.isEmpty && searched.isEmpty then return "<p class=\"muted\">No participant with a complexity in this league.</p>\n"
   let lx (b : Float) : Float := Float.log10 (max 1.0 b)
-  let x0 := (ms.foldl (fun m q => min m (lx q.bits)) 1.0e9).floor
-  let x1 := max (x0 + 1.0) (ms.foldl (fun m q => max m (lx q.bits)) 0.0).ceil
-  let lo := ms.foldl (fun m q => min m q.lo) 0.0
-  let hi := ms.foldl (fun m q => max m q.hi) 0.0
+  let allBits := ms.map (·.bits) ++ searched.map (·.bits)
+  let x0 := (allBits.foldl (fun m b => min m (lx b)) 1.0e9).floor
+  let x1 := max (x0 + 1.0) (allBits.foldl (fun m b => max m (lx b)) 0.0).ceil
+  let lo := searched.foldl (fun m q => min m q.lo) (ms.foldl (fun m q => min m q.lo) 0.0)
+  let hi := searched.foldl (fun m q => max m q.hi) (ms.foldl (fun m q => max m q.hi) 0.0)
   let pad := max 1.0 ((hi - lo) * 0.08)
   let (lo, hi) := (lo - pad, hi + pad)
   let (w, h, ml, mr, mt, mb) := (760.0, 340.0, 48.0, 120.0, 12.0, 34.0)
@@ -891,6 +920,19 @@ def complexityChart (l : String) (cx : Json) (ax : ComplexityAxis := ratingAxis)
       let nextX := if h : i + 1 < front.size then x front[i + 1].1 else w - mr
       pts := pts.push s!"{nextX},{y v}"
     svg := svg ++ s!"<polyline class=\"frontier\" points=\"{" ".intercalate pts.toList}\"/>"
+  -- the searched frontier: the best rule set found within each budget, on fresh deals
+  if !searched.isEmpty then
+    let pts := searched.map fun q => s!"{x q.bits},{y q.v}"
+    svg := svg ++ s!"<polyline class=\"searched\" points=\"{" ".intercalate pts.toList}\"/>"
+    for q in searched do
+      svg := svg ++ s!"<line class=\"whisker\" stroke=\"var(--s4)\" x1=\"{x q.bits}\" x2=\"{x q.bits}\" y1=\"{y q.lo}\" y2=\"{y q.hi}\"/>"
+    for q in searched do
+      let (px, py) := (x q.bits, y q.v)
+      let tip := s!"searched, within {q.budget} bits: {q.bits.round.toUInt64.toNat} bits, Δ vs house agent on fresh deals " ++
+        s!"{rnd q.v} [{rnd q.lo}, {rnd q.hi}]"
+      svg := svg ++ s!"<g><title>{esc tip}</title><path class=\"searched-mark\" " ++
+        s!"d=\"M{px} {py - 6.0}L{px + 5.5} {py + 4.0}L{px - 5.5} {py + 4.0}Z\"/>" ++
+        s!"<circle class=\"hit\" cx=\"{px}\" cy=\"{py}\" r=\"11\"/></g>"
   let color (m : Mark) : String := match m.how with
     | "exact" => "var(--s1)" | "behavioural" => "var(--s3)" | _ => "var(--s2)"
   for m in ms do
@@ -915,20 +957,24 @@ def complexityChart (l : String) (cx : Json) (ax : ComplexityAxis := ratingAxis)
       | _ => s!"<rect class=\"engine\" x=\"{px - 5.0}\" y=\"{py - 5.0}\" width=\"10\" height=\"10\"/>"
     svg := svg ++ s!"<g><title>{esc tip}</title>{mark}<circle class=\"hit\" cx=\"{px}\" cy=\"{py}\" r=\"11\"/></g>"
     -- direct labels: every mark of a small chart, else the frontier
-    if ms.size ≤ 8 || (m.how == "exact" && front.any (·.1 == m.bits)) then
+    if ms.size ≤ 8 || (m.how == "exact" && (front.any (·.1 == m.bits) || landmarks.contains (str (get p ["name"])))) then
       svg := svg ++ s!"<text x=\"{px + 8.0}\" y=\"{py - 6.0}\">{esc (str (get p ["name"]))}</text>"
   svg := svg ++ "</svg>"
   let legend := "<span style=\"--c: var(--s1)\">rule set (exact bits)</span>" ++
     "<span class=\"square\" style=\"--c: var(--s2)\">engine (8 × gzip bytes of its source)</span>" ++
     (if ms.any (·.how == "behavioural") then
       "<span class=\"diamond\" style=\"--c: var(--s3)\">engine, behavioural (bits of its distilled rule set)</span>" else "") ++
-    "<span style=\"--c: var(--s1)\">Pareto frontier of the rule sets</span>"
+    "<span style=\"--c: var(--s1)\">Pareto frontier of the rule sets</span>" ++
+    (if searched.isEmpty then "" else
+      "<span class=\"triangle\" style=\"--c: var(--s4)\">searched frontier (best rule set found within each budget, " ++
+      "Δ vs the house agent on fresh deals)</span>")
   return s!"<div class=\"legend\">{legend}</div>\n<div class=\"scroll\">{svg}</div>\n"
 
-/-- Both charts of a league: against the rating, and against the difference to the best engine. -/
-def complexityCharts (l : String) (cx : Json) : String :=
+/-- Both charts of a league: against the rating (with the searched frontier of `run`, if it has
+one), and against the difference to the best engine. -/
+def complexityCharts (l : String) (cx : Json) (run : Json := .null) : String :=
   let vs := vsBestAxis cx
-  complexityChart l cx ++
+  complexityChart l cx ratingAxis (searchedOf run l) (landmarksOf run l) ++
     (if (complexPoints cx).any (vs.value · |>.isSome) then
       s!"<h3>Δ vs the best engine, {esc vs.zero}</h3>\n" ++
       "<p class=\"muted\">The mean difference to the best engine on the same duplicate deals: the best " ++
@@ -1031,6 +1077,37 @@ def distillTable (root : String) (run : Json) (l : String) : String := Id.run do
       budgets.toList.map (fun n => if n == 0 then "No rules" else if n == 1 then "1 rule" else s!"≤ {n} rules") ++
       levels.toList.map (fun q => s!"Bits at {q}% · test agreement")) rows
 
+/-- The searched frontier of league `l` (`skat-league frontier`): per budget the best rule set
+found, its bits and its difference to the house agent on the fresh deals (and on the training
+deals of the search), then the landmarks on the same fresh deals; the rule sets as text. -/
+def searchedTable (root : String) (run : Json) (l : String) : String := Id.run do
+  let fr := get run ["frontier", "leagues", l]
+  let budgets := arr (get fr ["budgets"])
+  if budgets.isEmpty then return ""
+  let freshCell (d : Json) : String :=
+    match num? (get d ["mean"]), num? (get d ["stderr"]) with
+    | some m, some se => cell s!"{esc (fmt (get d ["mean"]))} [{rnd (m - 1.96 * se)}, {rnd (m + 1.96 * se)}]" (some m)
+    | _, _ => cell "–"
+  let rows := budgets.map (fun b =>
+      [cell s!"≤ {esc (fmt (get b ["budget"]))}" (num? (get b ["budget"])), numCell (get b ["bits"]),
+       numCell (get b ["rules"]), freshCell (get b ["fresh"]), numCell (get b ["train"]), cell "searched"]) ++
+    (arr (get fr ["landmarks"])).map fun m =>
+      [cell (participantHtml root (str (get m ["name"]))), numCell (get m ["bits"]), cell "–",
+       freshCell (get m ["fresh"]), numCell (get m ["train"]), cell "landmark"]
+  let cfg := get run ["frontier", "config"]
+  let texts := String.join (budgets.toList.map fun b =>
+    s!"<details><summary>The rule set within {esc (fmt (get b ["budget"]))} bits</summary>\n" ++
+    s!"<pre class=\"rules\">{esc (str (get b ["text"]))}</pre></details>\n")
+  return "<h3>Searched frontier</h3>\n" ++
+    "<p class=\"muted\">The strongest rule set the search of the rule language found within each budget of bits " ++
+    "(<code>skat-league frontier</code>): induced from solver-labelled decisions and the house agent's bidding, " ++
+    s!"then improved by mutations scored by duplicate matches against the house agent on {esc (fmt (get cfg ["deals", l]))} " ++
+    s!"training deals; its strength is measured on {esc (fmt (get cfg ["fresh_deals", l]))} fresh deals " ++
+    "(per game pattern in the play league), with a 95% interval, next to the classic rule sets on the same deals. " ++
+    "A lower bound of the true frontier within the vocabulary of the search: a local search finds a local optimum; " ++
+    s!"see <a href=\"{root}methods.html#frontier\">Methods</a>.</p>\n" ++
+    table ["Budget", "Bits", "Rules", "Δ/game, fresh deals [95% interval]", "Δ/game, training deals", "Kind"] rows ++ texts
+
 def complexityBlurb (root : String) : String :=
   "<p class=\"muted\">Complexity against strength. A rule set's complexity is exact: the bits of the " ++
   "code of the sections it plays in the league (play: the card play; bidding: game, hand game and discard; " ++
@@ -1051,8 +1128,8 @@ def complexitySection (root : String) (run : Json) (l title : String) : String :
   if lg == .null then "" else
   let cx := complexityOf run lg l
   if (complexPoints cx).isEmpty then "" else
-  s!"<section id=\"{l}\"><h2>{esc title}</h2>\n" ++ complexityCharts l cx ++ complexityTable root cx ++
-    distillTable root run l ++ "</section>\n"
+  s!"<section id=\"{l}\"><h2>{esc title}</h2>\n" ++ complexityCharts l cx run ++ complexityTable root cx ++
+    searchedTable root run l ++ distillTable root run l ++ "</section>\n"
 
 def complexityPage (runs : Array Run) : String :=
   match (runs.filter fun r => get r.json ["tournament"] != .null).back? with
@@ -1080,8 +1157,8 @@ def leaguePage (runs : Array Run) (l : String) : String :=
       byGameRatings "../" lg ++ headToHead "../" lg ++
       (let cx := complexityOf r.json lg l
        if (complexPoints cx).isEmpty then "" else
-         "<h2 id=\"complexity\">Complexity</h2>\n" ++ complexityBlurb "../" ++ complexityCharts l cx ++
-           complexityTable "../" cx ++ distillTable "../" r.json l) ++
+         "<h2 id=\"complexity\">Complexity</h2>\n" ++ complexityBlurb "../" ++ complexityCharts l cx r.json ++
+           complexityTable "../" cx ++ searchedTable "../" r.json l ++ distillTable "../" r.json l) ++
       "<h2 id=\"history\">History</h2>\n" ++ historyChart runs l ++ historyTable "../" runs l ++
       matchSection "../" l "Against the house agent" r.json)
 
