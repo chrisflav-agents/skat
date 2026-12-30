@@ -31,7 +31,7 @@ rev = "d85fa9721b552c788cf960a91ee77c9bc19c94c7"
 [[submission]]
 name = "stammtisch"
 repo = "https://github.com/phaleanopsis/stammtisch"
-rev = "6b463c8ab9d6f842ea6e7f61e9c604881043cb74"
+rev = "c3ce10fbe4910dc16c6a590c0b0be67b4d947229"
 
 [[submission]]
 name = "skat-ai"
