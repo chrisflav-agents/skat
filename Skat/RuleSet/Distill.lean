@@ -517,10 +517,11 @@ structure GameSample where
   heldOut : Bool := false
 deriving Inhabited
 
-/-- After winning the auction: did the engine play a hand game? `contract` is the game it
-declared (the `hand` rules see a game: for the imitation, the engine's). -/
+/-- After winning the auction, before seeing the skat: did the engine play a hand game? The
+`hand` rules see a game, as the interpreter gives it to them: the one the `game` rules
+declare as a hand game on these ten cards (`handGame`), never the engine's (which it may
+have chosen after picking up the skat). -/
 structure HandSample where
-  contract : Contract
   cards : CardSet
   bid : Nat
   forehand : Bool
@@ -528,7 +529,8 @@ structure HandSample where
   heldOut : Bool := false
 deriving Inhabited
 
-/-- The two cards the engine put away from `twelve` for its game `contract`. -/
+/-- The two cards the engine put away from `twelve`; `contract` is the game it declared. The
+`discard` rules see the game the `game` rules declare on the twelve cards (`discardGame`). -/
 structure DiscardSample where
   contract : Contract
   twelve : CardSet
@@ -592,9 +594,17 @@ def gameProblem (samples : Array GameSample) : Problem GameAct :=
       if s.auction then chosen.isSome == s.bids
       else (chosen.getD (lastResortGame s.cards s.hand)).kind == s.kind }
 
-def handProblem (samples : Array HandSample) : Problem HandAct :=
+/-- The game the `hand` rules see, as the interpreter gives it to them: what the `game` rules
+`game` declare as a hand game on the ten cards (without `game` rules, the last resort). -/
+def handGame (game : Option (RuleList GameAct)) (s : HandSample) : Contract :=
+  match game with
+  | some g => (declareGame g s.cards s.bid true s.forehand).1
+  | none => lastResortGame s.cards true
+
+/-- The problem of the hand game, for the `game` rules `game` it goes with. -/
+def handProblem (game : Option (RuleList GameAct)) (samples : Array HandSample) : Problem HandAct :=
   let n := samples.size
-  let ctxs := samples.map fun s => declarerCtx { s.contract with hand := true } s.cards s.bid s.forehand ∅
+  let ctxs := samples.map fun s => declarerCtx (handGame game s) s.cards s.bid s.forehand ∅
   let acts := handActions
   { rows := n, conds := handConds, actions := acts, actionBits := fun _ => handBits
     holds := handConds.map fun c => rowsOf n fun i => runCond ctxs[i]! c
@@ -605,13 +615,20 @@ def handProblem (samples : Array HandSample) : Problem HandAct :=
     samples := n, heldOut := samples.map (·.heldOut)
     agree := fun d i => ((d[i]!).map (acts[·]! == .hand)).getD false == samples[i]!.plays }
 
+/-- The game the `discard` rules see, as the interpreter gives it to them: what the `game`
+rules `game` declare on the twelve cards, knowing the skat (without them, the engine's). -/
+def discardGame (game : Option (RuleList GameAct)) (s : DiscardSample) : Contract :=
+  match game with
+  | some g => (declareGame g s.twelve s.bid false s.forehand s.skat).1
+  | none => { s.contract with hand := false }
+
 /--
 The problem of the discard: per sample a row of the twelve cards, then one of
 the eleven left after each of them (ordered by card), for the second card.
 The rows to learn from are the first and the two second rows after a card the
-engine put away.
+engine put away; the rules see the game of `discardGame`.
 -/
-def discardProblem (samples : Array DiscardSample) : Problem SetE := Id.run do
+def discardProblem (game : Option (RuleList GameAct)) (samples : Array DiscardSample) : Problem SetE := Id.run do
   let acts := discardActions
   let mut ctxs : Array Ctx := #[]
   -- per row: the card the second card is put away after (none: the first row), and its sample
@@ -619,11 +636,12 @@ def discardProblem (samples : Array DiscardSample) : Problem SetE := Id.run do
   let mut firstRow : Array Nat := #[]
   for i in [0:samples.size] do
     let s := samples[i]!
+    let c0 := discardGame game s
     firstRow := firstRow.push ctxs.size
-    ctxs := ctxs.push (declarerCtx s.contract s.twelve s.bid s.forehand s.skat)
+    ctxs := ctxs.push (declarerCtx c0 s.twelve s.bid s.forehand s.skat)
     rowInfo := rowInfo.push (i, none)
     for c in s.twelve.toArray do
-      ctxs := ctxs.push (declarerCtx s.contract (s.twelve.erase c) s.bid s.forehand s.skat)
+      ctxs := ctxs.push (declarerCtx c0 (s.twelve.erase c) s.bid s.forehand s.skat)
       rowInfo := rowInfo.push (i, some c)
   let n := ctxs.size
   let cards : Array (Array (Option Card)) := ctxs.map fun x => acts.map (runCard x x.hand)
@@ -692,11 +710,11 @@ def GameSample.agrees (s : GameSample) (l : Option (RuleList GameAct)) : Bool :=
     if s.auction then (wantsBid l s.cards s.bid s.forehand).1 == s.bids
     else (declareGame l s.cards s.bid s.hand s.forehand s.skat).1.kind == s.kind
 
-def HandSample.agrees (s : HandSample) (l : Option (RuleList HandAct)) : Bool :=
-  (playsHand l { s.contract with hand := true } s.cards s.bid s.forehand).1 == s.plays
+def HandSample.agrees (game : Option (RuleList GameAct)) (s : HandSample) (l : Option (RuleList HandAct)) : Bool :=
+  (playsHand l (handGame game s) s.cards s.bid s.forehand).1 == s.plays
 
-def DiscardSample.agrees (s : DiscardSample) (l : Option (RuleList SetE)) : Bool :=
-  (discardTwo l s.contract s.twelve s.bid s.forehand s.skat).1 == s.away
+def DiscardSample.agrees (game : Option (RuleList GameAct)) (s : DiscardSample) (l : Option (RuleList SetE)) : Bool :=
+  (discardTwo l (discardGame game s) s.twelve s.bid s.forehand s.skat).1 == s.away
 
 def PlaySample.agrees (s : PlaySample) (l : Option (RuleList SetE)) : Bool :=
   let x := s.ctx

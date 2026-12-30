@@ -2202,18 +2202,48 @@ def testDistill : TestM Unit := do
       s!"{pt.bits} bits, the rule set {ownGame}"
   | _ => check "distill: the game rules are imitated exactly" false s!"{gc.map (·.agreement gp)}"
   let discards := League.Distill.sorted (← log.discard.get) 4000
-  let dp := discardProblem discards
+  let dp := discardProblem rs.game discards
   let dc := curve dp cfg true
   check "distill: discards collected" (discards.size > 5) s!"{discards.size}"
   check "distill: rows and interpreter agree (discard)"
-    (dc.map (fun pt => pt.agreeing.total + pt.agreeing.test.foldl (· + ·) 0) == interpreted dp dc discards DiscardSample.agrees)
+    (dc.map (fun pt => pt.agreeing.total + pt.agreeing.test.foldl (· + ·) 0) == interpreted dp dc discards (DiscardSample.agrees rs.game))
   check "distill: the discard is imitated" ((atLevel dp dc 1.0).any (·.2))
   let hands := League.Distill.sorted (← log.hand.get) 4000
-  let hp := handProblem hands
+  let hp := handProblem rs.game hands
   let hc := curve hp cfg true
   check "distill: rows and interpreter agree (hand)"
-    (hc.map (fun pt => pt.agreeing.total + pt.agreeing.test.foldl (· + ·) 0) == interpreted hp hc hands HandSample.agrees)
+    (hc.map (fun pt => pt.agreeing.total + pt.agreeing.test.foldl (· + ·) 0) == interpreted hp hc hands (HandSample.agrees rs.game))
   check "distill: no hand rules: none needed" ((atLevel hp hc 1.0).any fun (pt, ok) => ok && pt.bits == 0)
+  -- no skat information in the hand game: an engine that declares grand after picking up a jack
+  -- in the skat, and plays a hand game exactly when its game on the ten cards is grand
+  let rsH := parse! ("(game (when (any (and skat jacks)) grand) (when (>= (count (and hand jacks)) 2) grand) " ++
+    "(when (>= (count (and hand trumps)) 5) long-suit) (default pass))\n(hand (when grand-game hand) (default pickup))")
+  let logH ← collectRules rsH 60 5 true false
+  let handsH := League.Distill.sorted (← logH.hand.get) 4000
+  let declH := (League.Distill.sorted (← logH.game.get) 4000).filter (!·.auction)
+  check "distill: hand games with and without a grand from the skat" (handsH.any (·.plays) && handsH.any (!·.plays)
+    && declH.any fun d => !d.hand && d.kind == .grand && (declareGame rsH.game.get! (d.cards.diff d.skat) d.bid true d.forehand).1.kind != .grand)
+    s!"{handsH.size} hand decisions"
+  check "distill: the hand rules see the game of the ten cards" (handsH.all fun h =>
+    (handGame rsH.game h) == (declareGame rsH.game.get! h.cards h.bid true h.forehand).1)
+  let hpH := handProblem rsH.game handsH
+  let hcH := curve hpH cfg true
+  check "distill: a hand rule on the game of the ten cards is found again" ((atLevel hpH hcH 1.0).any (·.2))
+    s!"{hcH.map (·.agreement hpH)}"
+  check "distill: rows and interpreter agree (hand, a game from the skat)"
+    (hcH.map (fun pt => pt.agreeing.total + pt.agreeing.test.foldl (· + ·) 0) == interpreted hpH hcH handsH (HandSample.agrees rsH.game))
+  -- and with the agent of the rule set itself, which sees nothing but the ten cards
+  let simpleA ← AI.simpleAgent "simple" .firstLegal 1
+  let mut byAgent : Array Nat := #[]
+  for pt in hcH do
+    let a ← RuleSet.agent "h" { game := rsH.game, hand := pt.list.map (·.toRules hpH) } simpleA
+    let mut n := 0
+    for h in handsH do
+      let v : AuctionView := { seat := if h.forehand then 0 else 1, hand := h.cards, history := #v[0, 0, 0] }
+      if (← a.playHand v h.bid) == h.plays then n := n + 1
+    byAgent := byAgent.push n
+  check "distill: rows and the rule agent agree (hand)"
+    (hcH.map (fun pt => pt.agreeing.total + pt.agreeing.test.foldl (· + ·) 0) == byAgent) s!"{byAgent}"
   -- the bits of a point are those of its rule list
   check "distill: bits of a point" (pc.all fun pt => pt.list.all fun l => (l.toRules pp).bits SetE.bits == pt.bits)
   -- deterministic: the same decisions with deals played in parallel

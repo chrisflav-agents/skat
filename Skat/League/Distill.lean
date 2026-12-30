@@ -145,7 +145,7 @@ def record (log : Log) (bidding play : Bool) (heldOut : Nat) (f : AgentFactory) 
                       kind := c.kind, heldOut := held }
         log.game.modify (·.push (k, decl))
         if let some (k, cards, bid, forehand, plays) := ← pendingHand.get then
-          log.hand.modify (·.push (k, { contract := c, cards, bid, forehand, plays, heldOut := held }))
+          log.hand.modify (·.push (k, { cards, bid, forehand, plays, heldOut := held }))
         if let some (k, twelve, bid, forehand, skat, away) := ← pendingDiscard.get then
           if away.size == 2 && away.subset twelve then
             log.discard.modify (·.push (k, { contract := { c with hand := false }, twelve, bid, forehand, skat
@@ -174,6 +174,8 @@ structure Fit (α : Type) where
   curve : Array Distill.Point
   chosen : Array (Option (Distill.Point × Bool))
 
+instance {α : Type} [Inhabited α] : Inhabited (Fit α) := ⟨{ problem := default, curve := #[], chosen := #[] }⟩
+
 def fitSection {α : Type} [Inhabited α] (p : Problem α) (cfg : Distill.Config) (optional : Bool) : Fit α :=
   let curve := Distill.curve p cfg optional
   { problem := p, curve, chosen := levels.map (atLevel p curve) }
@@ -191,7 +193,9 @@ def pointJson {α : Type} (p : Problem α) (pt : Distill.Point) : Json :=
   Json.mkObj ([("leaves", Lean.toJson pt.leaves), ("rules", Lean.toJson pt.rules), ("bits", Lean.toJson pt.bits),
     ("train", Lean.toJson (round4 (pt.trainShare p))), ("test", Lean.toJson (round4 (pt.agreement p)))] ++ byKind)
 
-def Fit.json {α : Type} (f : Fit α) : Json :=
+/-- The fit as JSON; the point of level `k` from `byLevel[k]` if given (a section fitted once
+per level: the curve is that of the primary level). -/
+def Fit.json {α : Type} (f : Fit α) (byLevel : Array (Fit α) := #[]) : Json :=
   let n := sizes f.problem
   let samples := if f.problem.kinds.size ≤ 1 then
       Json.mkObj [("train", Lean.toJson n.total), ("test", Lean.toJson (n.test.foldl (· + ·) 0))]
@@ -199,9 +203,11 @@ def Fit.json {α : Type} (f : Fit α) : Json :=
       (k, Json.mkObj [("train", Lean.toJson n.train[i]!), ("test", Lean.toJson n.test[i]!)])))
   Json.mkObj [("samples", samples),
     ("curve", Json.arr (f.curve.map (pointJson f.problem))),
-    ("levels", Json.mkObj ((levels.zip f.chosen).toList.map fun (q, c) => (levelKey q, match c with
-      | some (pt, ok) => (pointJson f.problem pt).setObjVal! "reached" (Json.bool ok)
-      | none => .null)))]
+    ("levels", Json.mkObj ((List.range levels.size).map fun k =>
+      let g := byLevel[k]?.getD f
+      (levelKey levels[k]!, match g.chosen[k]! with
+        | some (pt, ok) => (pointJson g.problem pt).setObjVal! "reached" (Json.bool ok)
+        | none => .null)))]
 
 /-- The sections a league asks for. -/
 def sectionsOf (league : String) : Array String :=
@@ -220,17 +226,24 @@ def fitLeague (league : String) (log : Log) (s : Settings) : IO LeagueFit := do
   let secs := sectionsOf league
   let cap := s.maxPositions
   let game := fitSection (gameProblem (sorted (← log.game.get) cap)) s.fit false
-  let hand := fitSection (handProblem (sorted (← log.hand.get) cap)) s.fit true
-  let discard := fitSection (discardProblem (sorted (← log.discard.get) cap)) s.fit true
+  -- the hand and discard rules see the game the game rules declare (on the ten cards, on the
+  -- twelve): fitted for those of every level
+  let hands := sorted (← log.hand.get) cap
+  let handAt := (List.range levels.size).toArray.map fun k => fitSection (handProblem (game.rules k) hands) s.fit true
+  let hand := handAt[0]!
+  let discards := sorted (← log.discard.get) cap
+  let discardAt := (List.range levels.size).toArray.map fun k =>
+    fitSection (discardProblem (game.rules k) discards) s.fit true
+  let discard := discardAt[0]!
   let play := fitSection (playProblem (sorted (← log.play.get) cap)) s.fit false
   let bids := secs.contains "game"
   let plays := secs.contains "play"
   let ruleSets := (List.range levels.size).toArray.map fun k =>
-    ({ game := if bids then game.rules k else none, hand := if bids then hand.rules k else none
-       discard := if bids then discard.rules k else none, play := if plays then play.rules k else none } : RuleSet)
+    ({ game := if bids then game.rules k else none, hand := if bids then handAt[k]!.rules k else none
+       discard := if bids then discardAt[k]!.rules k else none, play := if plays then play.rules k else none } : RuleSet)
   let reached := (List.range levels.size).toArray.map fun k =>
-    (!bids || (game.reached k && hand.reached k && discard.reached k)) && (!plays || play.reached k)
-  let sections := (if bids then [("game", game.json), ("hand", hand.json), ("discard", discard.json)] else []) ++
+    (!bids || (game.reached k && handAt[k]!.reached k && discardAt[k]!.reached k)) && (!plays || play.reached k)
+  let sections := (if bids then [("game", game.json), ("hand", hand.json handAt), ("discard", discard.json discardAt)] else []) ++
     (if plays then [("play", play.json)] else [])
   return { sections, ruleSets, reached }
 
