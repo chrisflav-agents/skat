@@ -1020,16 +1020,20 @@ def testSite : TestM Unit := do
   check "site: complexity escapes names" (!has cx "<script>alert" && has cx "&lt;script&gt;alert(2)")
   check "site: complexity on the league page" (has (rfile "leagues/play.html") "id=\"complexity\"")
   -- the behavioural complexity of the same participants (`skat-league distill`), merged in
-  match Lean.Json.parse (← IO.FS.readFile "tests/site/distill/distill.json") with
+  let distillText ← IO.FS.readFile "tests/site/distill/distill.json"
+  match Lean.Json.parse distillText with
   | .error err => check "site: distill fixture" false err
   | .ok distill =>
     let some r0 := rruns.find? (fun r => Site.get r.json ["tournament"] != .null) | check "site: a tournament fixture" false
     let subs := Site.arr (Site.get r0.json ["submissions"])
-    let leagues := match Site.get r0.json ["tournament", "leagues"] with
-      | .obj kvs => kvs.toList.map fun (l, lg) => (l, lg.setObjVal! "complexity" (Complexity.json l lg subs distill))
-      | _ => []
-    let json := (r0.json.setObjVal! "tournament" ((Site.get r0.json ["tournament"]).setObjVal! "leagues" (Lean.Json.mkObj leagues)))
-      |>.setObjVal! "distill" distill
+    -- the tournament fixture with the behavioural complexity of `distill` merged in
+    let withDistill (distill : Lean.Json) : Lean.Json :=
+      let leagues := match Site.get r0.json ["tournament", "leagues"] with
+        | .obj kvs => kvs.toList.map fun (l, lg) => (l, lg.setObjVal! "complexity" (Complexity.json l lg subs distill))
+        | _ => []
+      (r0.json.setObjVal! "tournament" ((Site.get r0.json ["tournament"]).setObjVal! "leagues" (Lean.Json.mkObj leagues)))
+        |>.setObjVal! "distill" distill
+    let json := withDistill distill
     let b := Complexity.behaviouralOf distill "rules-minimal" "play"
     check "site: behavioural bits of a rule set" (Site.get b ["bits"] == Lean.toJson (7 : Nat) && Site.get b ["reached"] == .bool true
       && Site.get b ["level"] == .str "90") b.compress
@@ -1046,6 +1050,18 @@ def testSite : TestM Unit := do
     let sub := dfile "submissions/rules-classic.html"
     check "site: the distilled rule sets on the submission page" (has sub "id=\"distilled\"" && has sub "<pre class=\"rules\">"
       && has sub "; author: distilled from rules-classic")
+    -- every value of the distill results is escaped, strings where numbers belong too
+    let forge (t : String) : String :=
+      let t := t.replace "\"leaves\": 1, \"bits\": " "\"leaves\": 1, \"bits\": \"<script>alert(4)</script>\", \"was\": "
+      let t := t.replace "\"test\": " "\"test\": \"<b>x</b>\", \"was_test\": "
+      t.replace "\"rules\": 8," "\"rules\": \"<i>8</i>\","
+    match Lean.Json.parse (forge distillText) with
+    | .error err => check "site: a forged distill fixture" false err
+    | .ok forged =>
+      let ffiles := generate "https://github.com/chrisflav/skat" #[{ file := r0.file, json := withDistill forged }] "<p>METHODS</p>"
+      let fcx := ((ffiles.find? (·.1 == "complexity.html")).map (·.2)).getD ""
+      check "site: distill results are escaped" (has fcx "Agreement against size" && has fcx "&lt;script&gt;alert(4)"
+        && !(ffiles.any fun (_, t) => has t "<script>alert(4)" || has t "<b>x</b>" || has t "<i>8</i>"))
   check "site: complexity in the navigation" (has (rfile "index.html") "complexity.html")
   check "site: the bits on the page of a rule set" (has (rfile "submissions/rules-classic.html") "18 rules, 151 nodes, 790 bits")
   -- the fixtures are older than the ranking: by rating, without a ranking section

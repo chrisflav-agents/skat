@@ -998,7 +998,7 @@ def distillTable (root : String) (run : Json) (l : String) : String := Id.run do
         | none => cell "–"
         | some pt =>
           let a := (num? (get pt ["test"])).getD 0.0
-          cell s!"{rnd (100.0 * a)}% · {fmt (get pt ["bits"])}" (some a)
+          cell s!"{rnd (100.0 * a)}% · {esc (fmt (get pt ["bits"]))}" (some a)
       let samples := get sec ["samples"]
       let n := if get samples ["test"] != .null then s!"{fmt (get samples ["train"])} / {fmt (get samples ["test"])}"
         else " · ".intercalate ((fields samples).map fun (kind, x) => s!"{kind} {fmt (get x ["train"])} / {fmt (get x ["test"])}")
