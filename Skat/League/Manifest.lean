@@ -450,6 +450,9 @@ def parseRegistry (text : String) : Except String (Array Entry) := do
       if !isGitHubUrl url then throw s!"{name}: repo must be https://github.com/<owner>/<repo>"
       if rev.length != 40 || !isHex rev then throw s!"{name}: rev must be a full commit SHA"
       if rules && file.isNone then throw s!"{name}: a rule set in a repository needs its file"
+      if let some f := file then
+        if f.startsWith "/" || (f.splitOn "/").any (fun c => c.isEmpty || c == "." || c == "..") then
+          throw s!"{name}: file must be a plain relative path"
       if !rules && file.isSome then throw s!"{name}: file is only for rule sets (kind = \"rules\")"
       out := out.push { name, source := .repo url rev, rules := file }
     | _, _, _, _ => throw s!"{name}: give either path, or repo and rev"

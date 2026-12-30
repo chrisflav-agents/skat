@@ -1774,6 +1774,172 @@ def testPlay : TestM Unit := do
 
 end Play
 
+section RuleSets
+open Skat.RuleSet
+open Lean (Json)
+
+def parse! (t : String) : RuleSet := (parse t).toOption.getD {}
+
+def parseErr (t : String) : String := match parse t with
+  | .error e => e
+  | .ok _ => ""
+
+/-- A play view: `seat` to play with `hand`, the trick so far led by `leader`. -/
+def ruleView (seat declarer leader : Nat) (kind : GameKind) (hand : String) (trick : String := "")
+    (tricks : Array Trick := #[]) : PlayView :=
+  { seat := seatOf seat, hand := cards! hand, declarer := seatOf declarer, contract := { kind }, bid := 18
+    tricks, trick := { leader := seatOf leader, cards := if trick.isEmpty then #[] else ((trick.splitOn " ").map card!).toArray }
+    skat := none, openHand := none, auction := #v[0, 0, 0] }
+
+def playWith (rules : String) (v : PlayView) : Card :=
+  match (parse! rules).play with
+  | some l => playCard l v
+  | none => default
+
+def testRuleSets : TestM Unit := do
+  -- the examples: they parse, read back from their canonical text, and keep their bits
+  let expected : List (String × Nat × Nat) :=
+    [("minimal", 3, 56), ("trump-out", 6, 204), ("classic", 18, 790), ("club-player", 31, 1767)]
+  for (f, n, bits) in expected do
+    let text ← IO.FS.readFile s!"rules/{f}.skr"
+    match parse text with
+    | .error e => check s!"rules: {f} parses" false e
+    | .ok rs =>
+      check s!"rules: {f} reads back from its canonical text" ((parse rs.render).toOption == some rs)
+      check s!"rules: {f} has {n} rules" (rs.ruleCount == n) s!"{rs.ruleCount}"
+      check s!"rules: {f} is {bits} bits" (rs.bits == bits) s!"{rs.bits}"
+      check s!"rules: {f} has an author" ((metadata text).lookup "author" == some "Skat leaderboard")
+  -- the code, by hand: 4 section bits, then per rule a bit and its parts
+  check "rules: bits of the smallest play rules" ((parse! "(play (default legal))").bits == 4 + 1 + 6)
+  check "rules: bits of a game rule" ((parse! "(game (when forehand pass) (default grand))").bits == 4 + (1 + 5 + 3) + (1 + 3))
+  check "rules: bits of numbers and arities"
+    ((parse! "(play (when (and leading last (> tricks 6)) legal) (default hand))").bits ==
+      4 + (1 + (5 + 2 + 5 + 5 + (5 + 4 + (4 + 5))) + 6) + (1 + 6))
+  check "rules: bits do not depend on spaces and comments"
+    ((parse! "; x\n(play\n  (default   legal)) ; y").bits == (parse! "(play (default legal))").bits)
+  check "rules: Elias gamma" (natBits 0 == 1 && natBits 1 == 3 && natBits 2 == 3 && natBits 3 == 5 && natBits 6 == 5)
+  check "rules: symbol classes" (setBits == 6 && numBits == 4 && condBits == 5 && gameBits == 3 && handBits == 1)
+  -- parse errors name the place
+  check "rules: unclosed" ((parseErr "(play\n  (default legal)").startsWith "1:1:") (parseErr "(play\n  (default legal)")
+  check "rules: unknown set" ((parseErr "(play\n  (default spades-and-hearts))").startsWith "2:12:")
+    (parseErr "(play\n  (default spades-and-hearts))")
+  check "rules: a default is needed" (parseErr "(play (when leading legal))" != "")
+  check "rules: nothing after the default" (parseErr "(play (default legal) (when leading legal))" != "")
+  check "rules: sections in order" (parseErr "(play (default legal)) (game (default pass))" != "")
+  check "rules: sections once" (parseErr "(play (default legal)) (play (default legal))" != "")
+  check "rules: and needs two" (parseErr "(play (when (and leading) legal) (default legal))" != "")
+  check "rules: hand needs game" (parseErr "(hand (default hand)) (play (default legal))" != "")
+  check "rules: no leading zeros" (parseErr "(play (when (> tricks 07) legal) (default legal))" != "")
+  check "rules: game actions" (parseErr "(game (default legal))" != "")
+  check "rules: unexpected character" (parseErr "(play (default \"legal\"))" != "")
+  -- the interpreter: the first rule that holds and names a legal card
+  let v := ruleView 1 0 0 (.suit .clubs) "SA S10 H7 CJ" "S7"
+  check "rules: must follow suit" (playWith "(play (default (lowest legal)))" v == card! "S10")
+  check "rules: an illegal card falls through"
+    (playWith "(play (when leading legal) (when (any hand) (highest hand)) (default (richest legal)))" v == card! "SA")
+  check "rules: the last resort is the lowest legal card" (playWith "(play (default (highest hand)))" v == card! "S10")
+  check "rules: an empty set falls through"
+    (playWith "(play (when (not leading) (and legal trumps)) (default (poorest legal)))" v == card! "S10")
+  check "rules: beats" (playWith "(play (default (and legal beats)))" v == card! "S10")
+  -- Schmieren: partner (seat 2) leads and wins, declarer (seat 0) has played
+  let schmier := "(play (when (and partner-winning (not declarer-to-play)) (richest (minus legal jacks))) (default (poorest legal)))"
+  let v2 := ruleView 1 0 2 (.suit .clubs) "SA S10 S8 CJ" "SK S7"
+  check "rules: Schmieren" (playWith schmier v2 == card! "SA")
+  let v3 := ruleView 1 2 0 (.suit .clubs) "SA S10 S8 CJ" "SK"
+  check "rules: no Schmieren before the declarer" (playWith schmier v3 == card! "S8")
+  check "rules: declarer-to-play" ((playCtx v3).declarerToPlay && !(playCtx v2).declarerToPlay)
+  check "rules: partner-winning" ((playCtx v2).partnerWinning && (playCtx v3).partnerWinning
+    && !(playCtx (ruleView 1 0 2 (.suit .clubs) "SA S10 S8 CJ" "S7 SK")).partnerWinning)
+  -- masters: the ace of spades is master; the ten only when the ace is gone
+  let x := playCtx (ruleView 0 0 0 (.suit .clubs) "SA S10 CJ")
+  check "rules: masters" (x.masters.contains (card! "SA") && x.masters.contains (card! "S10")
+    && x.masters.contains (card! "CJ") && !x.masters.contains (card! "HK"))
+  let y := playCtx (ruleView 0 0 0 (.suit .clubs) "S10 S9 HA")
+  check "rules: not masters" (!y.masters.contains (card! "S10") && y.masters.contains (card! "HA"))
+  check "rules: long suit" (y.longSuit == (CardSet.ofSuit .spades).erase (card! "SJ") && (y.set (.pick .longest (.atom .hand))) == cards! "S10 S9")
+  check "rules: plain suits without trumps" (x.suits[3] == ∅ && x.trumps.contains (card! "SJ"))
+  -- bidding: the long suit game while its value reaches the bid
+  let g := (parse! "(game (when (>= (count (and hand trumps)) 6) long-suit) (default pass))").game.get!
+  let hand := cards! "CJ SJ HA H10 HK HQ H9 S7 D7 D8"
+  -- hearts with 2 matadors: 10 × (2 + 1) = 30
+  check "rules: bids up to the value of the game" (wantsBid g hand 30 false && !wantsBid g hand 33 false)
+  check "rules: passes without the trumps" (!wantsBid g (cards! "CJ HA H10 HK HQ S7 S8 D7 D8 D9") 18 false)
+  check "rules: declares the long suit" (declareGame g hand 30 false false == { kind := .suit .hearts })
+  check "rules: the last resort declaration" (declareGame g hand 48 false false == { kind := .suit .hearts })
+  let twelve := hand ∪ cards! "C7 S8"
+  let d := discardTwo (parse! "(game (default hearts)) (discard (default (poorest (minus hand trumps))))").discard
+    { kind := .suit .hearts } twelve 18 false (cards! "C7 S8")
+  check "rules: two cards to discard, no trump" (d.size == 2 && d.subset twelve && (d ∩ (Rules.of (.suit .hearts)).trumps).isEmpty)
+  -- whole deals: legal, and deterministic
+  let rs := parse! (← IO.FS.readFile "rules/classic.skr")
+  let deal := (Deal.random (Rng.ofSeed 5)).1
+  let mk : IO (Vector Agent 3) := do
+    let simple ← AI.simpleAgent "simple" .firstLegal 1
+    return #v[← agent "classic" rs simple, ← agent "classic" rs simple, ← agent "classic" rs simple]
+  let r1 ← playDeal (← mk) deal
+  let r2 ← playDeal (← mk) deal
+  check "rules: a deal of three rule sets" (r1.result.isSome || r1.declarer.isNone)
+  check "rules: deterministic" (r1.bid == r2.bid && r1.declarer == r2.declarer &&
+    (r1.tricks.map (·.cards)) == (r2.tricks.map (·.cards)))
+  -- in the leagues: the handshake it stands for, the registry and the complexity of a league
+  let h := League.rulesHello "x" (parse! "(play (default legal))")
+  check "rules: play only" (h.capabilities == #["play"] && h.supports { kind := .null, hand := true })
+  check "rules: bidding and play" ((League.rulesHello "x" rs).capabilities == #["bidding", "play"])
+  let sha := "0123456789abcdef0123456789abcdef01234567"
+  let reg := s!"[[submission]]\nname = \"r\"\nkind = \"rules\"\npath = \"rules/x.skr\"\n\n" ++
+    s!"[[submission]]\nname = \"s\"\nkind = \"rules\"\nrepo = \"https://github.com/o/r\"\nrev = \"{sha}\"\nfile = \"a/b.skr\"\n"
+  match League.parseRegistry reg with
+  | .error e => check "rules: registry" false e
+  | .ok es => check "rules: registry" (es.size == 2 && es[0]!.rules == some "rules/x.skr" && es[1]!.rules == some "a/b.skr")
+  let bad (r : String) := (League.parseRegistry s!"[[submission]]\nname = \"a\"\n{r}").toOption.isNone
+  check "rules: a repository rule set needs its file" (bad s!"kind = \"rules\"\nrepo = \"https://github.com/o/r\"\nrev = \"{sha}\"")
+  check "rules: the file stays inside" (bad s!"kind = \"rules\"\nrepo = \"https://github.com/o/r\"\nrev = \"{sha}\"\nfile = \"../x\"")
+  check "rules: file only for rule sets" (bad s!"repo = \"https://github.com/o/r\"\nrev = \"{sha}\"\nfile = \"x\"")
+  check "rules: known kinds" (bad "kind = \"model\"\npath = \"x\"")
+  -- a league: house 0, an engine of 8 × 100 bits at 5, rule sets of 50 bits at -10, 60 at 3 and 70 at -1
+  let rated (n : String) (r : Float) : Json := Json.mkObj [("name", Json.str n), ("rating", Lean.toJson r),
+    ("ci_low", Lean.toJson (r - 2.0)), ("ci_high", Lean.toJson (r + 2.0))]
+  let pair (a b : String) (m : Float) : Json := Json.mkObj [("a", Json.str a), ("b", Json.str b),
+    ("mean", Lean.toJson m), ("stderr", Lean.toJson (1.0 : Float)), ("ci_low", Lean.toJson (m - 2.0)),
+    ("ci_high", Lean.toJson (m + 2.0))]
+  let lg := Json.mkObj [("ratings", Json.arr #[rated "house agent" 0.0, rated "e" 5.0, rated "a" (-10.0),
+      rated "b" 3.0, rated "c" (-1.0)]),
+    ("pairs", Json.arr #[pair "e" "house agent" 5.0, pair "a" "e" (-15.0), pair "e" "b" 2.0, pair "c" "e" (-6.0)])]
+  let sub (n : String) (bits : Option Nat) (gz : Nat) : Json := Json.mkObj ([("name", Json.str n),
+    ("code", Json.mkObj [("gzip_bytes", Lean.toJson gz)])] ++
+    (match bits with
+     | some b => [("kind", Json.str "rules"), ("complexity", Json.mkObj [("bits", Lean.toJson b)])]
+     | none => []))
+  let cx := League.Complexity.json lg #[sub "e" none 100, sub "a" (some 50) 30, sub "b" (some 60) 30, sub "c" (some 70) 30]
+  let pts := (match League.Tournament.get cx ["points"] with | .arr xs => xs | _ => #[])
+  let ptOf (n : String) := (pts.find? (League.Tournament.get · ["name"] == Json.str n)).getD .null
+  check "rules: the best engine" (League.Tournament.get cx ["best_engine"] == Json.str "e")
+  check "rules: engines at 8 × gzip bytes" (League.Tournament.floatOf (League.Tournament.get (ptOf "e") ["bits"]) == 800.0
+    && League.Tournament.get (ptOf "e") ["exact"] == .bool false && League.Tournament.get (ptOf "a") ["exact"] == .bool true)
+  check "rules: the difference to the best engine, either way round"
+    (League.Tournament.floatOf (League.Tournament.get (ptOf "a") ["vs_best", "mean"]) == -15.0
+      && League.Tournament.floatOf (League.Tournament.get (ptOf "b") ["vs_best", "mean"]) == -2.0
+      && League.Tournament.floatOf (League.Tournament.get (ptOf "b") ["vs_best", "ci_high"]) == 0.0
+      && League.Tournament.get (ptOf "e") ["vs_best"] == .null)
+  let front (k : String) := pts.filterMap fun p => if League.Tournament.get p [k] == .bool true then some (League.Tournament.strOf (League.Tournament.get p ["name"])) else none
+  check "rules: the Pareto frontier" (front "pareto" == #["e", "a", "b"]) s!"{front "pareto"}"
+  check "rules: the frontier of the rule sets" (front "pareto_rules" == #["a", "b"]) s!"{front "pareto_rules"}"
+  -- a job of the play league with a rule set: interpreted, timed
+  let stats ← League.Stats.new
+  let sub ← League.Submission.new { run := "", dir := "." } {} stats
+  let tally ← League.Tally.new
+  let e : League.Tournament.Entrant :=
+    { name := "classic", hello := League.rulesHello "classic" rs, rules := some rs, sub := sub, tallies := #[("play", tally)] }
+  let s : League.Tournament.Settings := { leagues := #["play"], games := #["suit"], deals := #[("play", 1)], seed := 2, chunk := 1 }
+  let js := League.Tournament.jobs s #[(e.name, e.hello)]
+  check "rules: a rule set gets jobs" (js.size == 1) s!"{js.size}"
+  let outs ← League.Tournament.runLeague s "play" js #[e] 1
+  check "rules: the job is played" (outs.size == 1 && outs[0]!.deals.size == 1 && outs[0]!.deals[0]!.games.size == 6)
+  let times ← stats.times.get
+  check "rules: its decisions are timed" (!times.isEmpty && times.all (·.1 == "play"))
+
+end RuleSets
+
 def main : IO UInt32 := do
   let ((), t) ← (do
     testRules
@@ -1797,6 +1963,7 @@ def main : IO UInt32 := do
     testRanking
     testCrossPlay
     testShards
-    testPlay).run {}
+    testPlay
+    testRuleSets).run {}
   IO.println s!"{t.passed} passed, {t.failed} failed"
   return if t.failed == 0 then 0 else 1
