@@ -12,6 +12,8 @@ structure Options where
   registry : String := "submissions.toml"
   only : Array String := #[]
   paths : Array String := #[]
+  /-- Rule files instead of the registry (`--rules FILE`, with `--path`). -/
+  rulesFiles : Array String := #[]
   cfg : Config := {}
   json : Option String := none
   markdown : Option String := none
@@ -50,6 +52,10 @@ structure Options where
   every game in the results (`--game-records`). -/
   maxGames : Nat := 20000
   gameRecords : Bool := false
+  /-- `rules`: print the rule sets in canonical form. -/
+  canonical : Bool := false
+  /-- Arguments that are not options (`rules FILE ...`). -/
+  files : Array String := #[]
 deriving Inhabited
 
 /-- Are the submissions run in containers? -/
@@ -76,6 +82,9 @@ commands:
                 declarer and defender ratings by win/loss (with self-partner bonuses)
                 and by Seeger-Fabian points (prototype)
   play          play against two engines in the browser (see docs/play.md)
+  rules         check rule files (FILE ...) and print their complexity: rules, nodes,
+                bits of their code, gzip-compressed bytes (see docs/rules.md); --canonical
+                prints them in canonical form
 
 Registry entries are built and run in containers (--sandbox docker, the default
 without --path): no network, fixed CPU, memory and process limits, a read-only
@@ -87,6 +96,7 @@ options:
   --registry FILE    registry (default submissions.toml)
   --only A,B         only these registry entries
   --path DIR         a submission directory instead of the registry (repeatable)
+  --rules FILE       a rule set (docs/rules.md) instead of the registry (repeatable; with --path)
   --leagues L        comma separated: open, play, bidding, full (default all)
   --games G          game patterns of open positions and play games (default suit,grand,null)
   --positions N      open-league positions per game pattern (default 9)
@@ -144,7 +154,7 @@ crossplay (also --games, --seed, --parallel, --boot, --json, --markdown):
   --game-records     keep every game in the JSON results
 
 play:
-  --engine SPEC      an engine: a registry name, path:DIR or builtin:house (repeatable, at most
+  --engine SPEC      an engine: a registry name, path:DIR, rules:FILE or builtin:house (repeatable, at most
                      two; --path DIR is path:DIR; missing engines are house agents)
   --mode M           full (auction, skat and play, the default) or play (games set up as in
                      the play league, from --games in turn)
@@ -179,6 +189,7 @@ def parseOptions : List String → Options → Except String Options
   | "--quiet" :: rest, o => parseOptions rest { o with cfg.limits.stderr := false }
   | "--no-open" :: rest, o => parseOptions rest { o with noOpen := true }
   | "--game-records" :: rest, o => parseOptions rest { o with gameRecords := true }
+  | "--canonical" :: rest, o => parseOptions rest { o with canonical := true }
   | flag :: value :: rest, o => do
     let num : Except String Nat := match value.toNat? with
       | some n => .ok n
@@ -190,6 +201,7 @@ def parseOptions : List String → Options → Except String Options
       | "--registry" => pure { o with registry := value }
       | "--only" => pure { o with only := splitList value }
       | "--path" => pure { o with paths := o.paths.push value }
+      | "--rules" => pure { o with rulesFiles := o.rulesFiles.push value }
       | "--leagues" => pure { o with cfg.leagues := splitList value }
       | "--games" => pure { o with cfg.games := splitList value }
       | "--positions" => do pure { o with cfg.positions := ← num }
@@ -263,6 +275,8 @@ structure Target where
   error : Option String := none
   /-- The name of the registry entry; `none` for `--path`. -/
   registryName : Option String := none
+  /-- A rule set: its file, relative to `dir`. -/
+  rules : Option String := none
 
 /--
 The manifest of a target. For a registry entry its name must be the entry's,
@@ -274,8 +288,11 @@ def Target.manifest (o : Options) (t : Target) : IO Manifest := do
   return { m with name := t.registryName.getD m.name }
 
 def targets (o : Options) : IO (Array Target) := do
-  if !o.paths.isEmpty then
-    return o.paths.map fun (p : String) => { name := p, dir := p, isLocal := true, source := Json.mkObj [("path", Json.str p)] }
+  if !o.paths.isEmpty || !o.rulesFiles.isEmpty then
+    return o.paths.map (fun (p : String) => { name := p, dir := p, isLocal := true, source := Json.mkObj [("path", Json.str p)] }) ++
+      o.rulesFiles.map fun (p : String) =>
+        { name := ((System.FilePath.mk p).fileStem.getD p), dir := ".", isLocal := true
+          source := Json.mkObj [("path", Json.str p)], rules := some p }
   let entries ← match parseRegistry (← IO.FS.readFile o.registry) with
     | .ok es => pure es
     | .error e => throw (IO.userError s!"{o.registry}: {e}")
@@ -289,6 +306,14 @@ def targets (o : Options) : IO (Array Target) := do
       | .repo url rev => Json.mkObj [("repo", Json.str url), ("rev", Json.str rev)]
     let isLocal := e.source matches .path _
     try
+      if let some f := e.rules then
+        let dir ← match e.source with
+          | .path _ => pure root
+          | .repo .. => entryDir root o.cache e
+        let source := match e.source with
+          | .path _ => source
+          | .repo .. => source.setObjVal! "file" (Json.str f)
+        return { name := e.name, dir, isLocal, source, registryName := some e.name, rules := some f }
       return { name := e.name, dir := ← entryDir root o.cache e, isLocal, source
                registryName := some e.name }
     catch err =>
@@ -451,7 +476,62 @@ def startTarget (o : Options) (t : Target) : IO Started := do
      ("assets", assetsJson assets)] ++ imageJson cmd
   return { base, client := c, hello, stats, cmd }
 
+/-- A rule set, loaded: its fields in the results, the rules and the handshake it stands for. -/
+structure LoadedRules where
+  name : String
+  base : List (String × Json)
+  rules : RuleSet.RuleSet
+  hello : Hello
+  stats : Stats
+
+/--
+Load the rule set of a target: parse it and measure it, the bits of its code
+(`Skat.RuleSet.bits`) and the size of its file as for the code of a submission.
+-/
+def loadRules (t : Target) (file : String) : IO LoadedRules := do
+  if !t.isLocal && !(← staysInside t.dir file) then
+    throw (IO.userError s!"rule file {file} leaves the repository")
+  let (rs, text) ← loadRuleFile (t.dir / file)
+  let name := t.registryName.getD t.name
+  IO.eprintln s!"== {name} (rules {t.dir / file})"
+  let code ← codeSize t.dir #[file] t.isLocal
+  let info := RuleSet.metadata text
+  let base : List (String × Json) :=
+    [("name", Json.str name), ("author", Json.str ((info.lookup "author").getD "")),
+     ("language", Json.str "rules"), ("kind", Json.str "rules"), ("source", t.source),
+     ("build_seconds", Lean.toJson (0 : Nat)),
+     ("code", Json.mkObj [("files", Lean.toJson code.files), ("lines", Lean.toJson code.lines),
+       ("gzip_bytes", Lean.toJson code.gzipBytes)]),
+     ("complexity", rulesComplexityJson rs), ("assets", assetsJson #[])]
+  return { name, base, rules := rs, hello := rulesHello name rs, stats := ← Stats.new }
+
+/-- A tournament entrant for a loaded rule set. -/
+def LoadedRules.entrant (r : LoadedRules) (o : Options) : IO Tournament.Entrant := do
+  return { name := r.name, hello := r.hello, rules := some r.rules
+           sub := ← Submission.new { run := "", dir := "." } o.cfg.limits r.stats
+           tallies := ← Tournament.matchLeagues.mapM fun l => do return (l, ← Tally.new) }
+
+/-- The fields of a rule set's results after its leagues. -/
+def LoadedRules.fields (r : LoadedRules) (leagues : List (String × Json)) : Json :=
+  Json.mkObj (r.base ++
+    [("capabilities", Lean.toJson r.hello.capabilities), ("games", Lean.toJson r.hello.games),
+     ("peak_memory_kb", Lean.toJson (0 : Nat)), ("oom_kills", Lean.toJson (0 : Nat)),
+     ("failures", Lean.toJson (0 : Nat)), ("leagues", Json.mkObj leagues)])
+
+/-- The match leagues of a rule set against the house agent (it cannot enter the open league). -/
+def runRules (o : Options) (t : Target) (file : String) : IO Json := do
+  let r ← loadRules t file
+  let mut leagues : List (String × Json) := []
+  for l in o.cfg.leagues do
+    if l == "open" || !capableOf r.hello l then continue
+    IO.eprintln s!"  {l} league"
+    let res ← runMatchWith (fun _ bidding play => rulesFactory r.name r.rules r.stats bidding play)
+      r.stats (pure ()) r.hello o.cfg l
+    leagues := leagues ++ [(l, res)]
+  return r.fields leagues
+
 def runOne (o : Options) (t : Target) (graded : IO (Array Graded)) : IO Json := do
+  if let some f := t.rules then return ← runRules o t f
   let ⟨base, c, hello, stats, cmd⟩ ← startTarget o t
   -- the first process answers the handshake and the open league; the match leagues start a
   -- fresh process for every seat of every game
@@ -619,7 +699,17 @@ def tournamentCmd (o : Options) : IO UInt32 := do
   let graded ← gradedPositions o
   -- every shard builds and starts every submission: the jobs depend on their handshakes
   let mut started : Array (Target × Option Started × Option String) := #[]
+  let mut ruleSets : Array LoadedRules := #[]
+  let mut ruleErrors : Array Json := #[]
   for t in ts do
+    if let (some f, none) := (t.rules, t.error) then
+      try ruleSets := ruleSets.push (← loadRules t f)
+      catch e =>
+        IO.eprintln s!"== {t.name}: {e}"
+        ruleErrors := ruleErrors.push (Json.mkObj [("name", Json.str (t.registryName.getD t.name)),
+          ("source", t.source), ("kind", Json.str "rules"), ("error", Json.str (toString e)),
+          ("capabilities", Json.arr #[]), ("games", Json.arr #[])])
+      continue
     match t.error with
     | some e => started := started.push (t, none, some e)
     | none =>
@@ -639,6 +729,7 @@ def tournamentCmd (o : Options) : IO UInt32 := do
     let name := Tournament.strOf (get (Json.mkObj st.base) ["name"])
     entrants := entrants.push { name, hello, sub := ← Submission.new st.cmd o.cfg.limits st.stats
                                 tallies := ← Tournament.matchLeagues.mapM fun l => do return (l, ← Tally.new) }
+  for r in ruleSets do entrants := entrants.push (← r.entrant o)
   let all := Tournament.jobs s (entrants.map fun e => (e.name, e.hello))
   let mine := Tournament.shardJobs all shard shards
   IO.eprintln s!"== shard {shard} of {shards}: {mine.size} of {all.size} jobs"
@@ -686,6 +777,9 @@ def tournamentCmd (o : Options) : IO UInt32 := do
     | e, _ =>
       subs := subs.push (Json.mkObj (base ++ [("error", Json.str (e.getD "no handshake")),
         ("capabilities", Json.arr #[]), ("games", Json.arr #[])]))
+  for r in ruleSets do
+    subs := subs.push (r.fields ((counters.filter (·.1 == r.name)).toList.map fun (_, l, c) => (l, c.json)))
+  subs := subs ++ ruleErrors
   let cfg := Json.mkObj (s.json ++ [("positions", Lean.toJson o.cfg.positions),
     ("timeout_ms", Lean.toJson o.cfg.limits.requestMs), ("hello_timeout_ms", Lean.toJson o.cfg.limits.helloMs),
     ("sandbox", sandboxJson o)])
@@ -699,6 +793,22 @@ def tournamentCmd (o : Options) : IO UInt32 := do
     IO.eprintln s!"== wrote shard {shard} of {shards} to {f}"
     return 0
   mergeAndWrite o #[out]
+
+/-- `rules FILE ...`: parse rule files and print their complexity. -/
+def rulesCmd (o : Options) : IO UInt32 := do
+  if o.files.isEmpty then throw (IO.userError "rules needs rule files")
+  let mut ok := true
+  IO.println "| Rule set | Rules | Nodes | Bits | gzip bytes |\n| --- | --- | --- | --- | --- |"
+  for f in o.files do
+    try
+      let (rs, _) ← loadRuleFile f
+      let code ← codeSize "." #[f] true
+      if o.canonical then IO.eprintln s!"{f}:\n{rs.render}"
+      IO.println s!"| {f} | {rs.ruleCount} | {rs.nodes} | {rs.bits} | {code.gzipBytes} |"
+    catch e =>
+      IO.eprintln (toString e)
+      ok := false
+  return if ok then 0 else 1
 
 def mergeCmd (o : Options) : IO UInt32 := do
   let some dir := o.shards | throw (IO.userError "merge needs --shards DIR")
@@ -733,6 +843,11 @@ def conformanceCmd (o : Options) : IO UInt32 := do
   let some t := ts[0]? | throw (IO.userError "conformance needs --path DIR or --only NAME")
   if ts.size > 1 then throw (IO.userError "conformance runs one submission at a time")
   if let some e := t.error then throw (IO.userError e)
+  if let some f := t.rules then
+    -- a rule set conforms if it parses: the referee interprets it
+    let r ← loadRules t f
+    IO.println s!"PASS {r.name}: a rule set of {r.rules.ruleCount} rules, {r.rules.bits} bits, capabilities {r.hello.capabilities.toList}"
+    return 0
   let m ← t.manifest o
   let (cmd, _) ← prepare o m t
   let ok ← conformance cmd o.cfg.limits (some m) o.transcript
@@ -814,6 +929,14 @@ def crossplayCmd (o : Options) : IO UInt32 := do
       absent := absent.push (missing e)
       continue
     try
+      if let some f := t.rules then
+        let r ← loadRules t f
+        if !capableOf r.hello "play" then
+          IO.eprintln "  no play capability: left out"
+          absent := absent.push (Json.mkObj [("name", Json.str r.name), ("error", Json.str "no play capability")])
+          continue
+        entrants := entrants.push (← r.entrant o, 0)
+        continue
       let st ← startTarget o t
       let _ ← st.client.close
       let name := Tournament.strOf (get (Json.mkObj st.base) ["name"])
@@ -885,9 +1008,14 @@ def playEngine (o : Options) (aborts : Play.Aborts) (spec : String) : IO Play.En
   if spec.startsWith "builtin:" then throw (IO.userError s!"unknown built-in engine {spec}; there is builtin:house")
   let ts ← if spec.startsWith "path:" then
       targets { o with paths := #[(spec.drop 5).toString] }
+    else if spec.startsWith "rules:" then
+      targets { o with paths := #[], rulesFiles := #[(spec.drop 6).toString] }
     else targets { o with paths := #[], only := #[spec] }
   let some t := ts[0]? | throw (IO.userError s!"no engine {spec}")
   if let some e := t.error then throw (IO.userError s!"{spec}: {e}")
+  if let some f := t.rules then
+    let r ← loadRules t f
+    return .builtin r.name (rulesFactory r.name r.rules r.stats true true)
   let o := { o with sandbox := some (o.sandbox.getD (if t.registryName.isSome then "docker" else "none")) }
   let m ← t.manifest o
   IO.eprintln s!"== {m.name} ({t.dir}, sandbox {o.sandbox.get!})"
@@ -949,7 +1077,10 @@ def main (args : List String) : IO UInt32 := do
   let (cmd, rest) := match args with
     | c :: r => (c, r)
     | [] => ("help", [])
-  let o ← match parseOptions rest {} with
+  -- `rules FILE ... [options]`
+  let files := if cmd == "rules" then (rest.takeWhile (!·.startsWith "-")).toArray else #[]
+  let rest := rest.drop files.size
+  let o ← match parseOptions rest { files } with
     | .ok o => pure o
     | .error e =>
       IO.eprintln e
@@ -963,6 +1094,7 @@ def main (args : List String) : IO UInt32 := do
   | "plan" => planCmd o
   | "crossplay" => crossplayCmd o
   | "play" => playCmd o
+  | "rules" => rulesCmd o
   | "changed" =>
     let some base := o.base | throw (IO.userError "changed needs --base FILE")
     let read (f : String) : IO (Array Entry) := do
@@ -994,7 +1126,7 @@ def main (args : List String) : IO UInt32 := do
       | .path p => IO.println s!"{e.name}\t{p}"
       | .repo url rev =>
         if cmd == "fetch" then
-          let dir ← fetchEntry o.cache e.name url rev
+          let dir ← entryDir (← IO.currentDir) o.cache e
           IO.println s!"{e.name}\t{dir}"
         else IO.println s!"{e.name}\t{url}@{rev}"
     return 0

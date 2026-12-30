@@ -1,0 +1,35 @@
+; author: Skat leaderboard
+; The rules of thumb of a club player: grand with jacks and aces, the long
+; suit with five trumps, null with low cards; draw trumps as declarer, cash
+; sure winners, lead the long suit as defender, smear (Schmieren) points onto
+; the partner's tricks, win cheaply in the last seat.
+(game
+  (when (and (>= (count (and hand jacks)) 3) (>= (count (and hand aces)) 2)) grand)
+  (when (and (>= (count (and hand trumps)) 5) (>= (count (and hand (or jacks aces))) 3)) long-suit)
+  (when (>= (count (and hand trumps)) 6) long-suit)
+  (when (and (= (count (and hand jacks)) 0) (= (count (and hand (or aces kings tens))) 0)) null)
+  (default pass))
+(hand
+  (when (>= (count (and hand trumps)) 8) hand)
+  (default pickup))
+(discard
+  ; put away a ten that is alone in its suit, else the poorest plain card
+  (when (= (count (shortest (minus hand trumps))) 1) (richest (minus (shortest (minus hand trumps)) aces)))
+  (default (poorest (minus hand trumps))))
+(play
+  ; null: duck under the trick, lead low
+  (when null-game (highest (minus legal beats)))
+  (when null-game (lowest legal))
+  ; declarer: draw trumps, the highest first
+  (when (and declarer leading (any (and out trumps))) (highest (and hand trumps)))
+  ; cash sure winners
+  (when leading (richest (and hand masters)))
+  ; defender: lead the long suit
+  (when leading (lowest (longest (minus hand trumps))))
+  ; Schmieren: the partner has the trick and the declarer cannot answer any more
+  (when (and partner-winning (not declarer-to-play)) (richest (minus legal jacks)))
+  ; win cheaply in the last seat
+  (when last (lowest (and legal beats)))
+  ; beat the declarer with a sure winner
+  (when (not partner-winning) (lowest (and legal beats masters)))
+  (default (poorest legal)))

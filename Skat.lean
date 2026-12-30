@@ -25,3 +25,4 @@ import Skat.Web
 import Skat.AI.House
 import Skat.Protocol
 import Skat.Sdk
+import Skat.RuleSet

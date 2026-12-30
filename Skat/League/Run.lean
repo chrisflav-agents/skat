@@ -3,6 +3,7 @@ import Skat.AI.House
 import Skat.League.Remote
 import Skat.League.Setup
 import Skat.League.Manifest
+import Skat.League.RuleEntry
 
 /-!
 # Leagues
@@ -190,15 +191,20 @@ def restrict (hello : Hello) (p : Pattern) : Option Pattern :=
     | none => false
   if kinds.isEmpty then none else some { p with kinds }
 
-/-- Run one match league; `league` is `play`, `bidding` or `full`. -/
-def runMatch (sub : Submission) (hello : Hello) (cfg : Config) (league : String) : IO Json := do
+/--
+Run one match league; `league` is `play`, `bidding` or `full`. The agents of
+the entrant come from `entrant` (given the counters of the league, whether it
+bids and whether it plays the cards); `stats` has the times of its answers and
+`closeAll` stops what is left of it after the match.
+-/
+def runMatchWith (entrant : Tally → Bool → Bool → AgentFactory) (stats : Stats) (closeAll : IO Unit)
+    (hello : Hello) (cfg : Config) (league : String) : IO Json := do
   let tally ← Tally.new
   let bidding := league != "play"
   let play := league != "bidding"
   let mkHouse : AgentFactory := houseAgent
-  let mkSub : AgentFactory := fun seed => do
-    seatAgent sub hello tally seed (← houseAgent seed) bidding play
-  let before := (← sub.stats.times.get).size
+  let mkSub : AgentFactory := entrant tally bidding play
+  let before := (← stats.times.get).size
   let progress (name : String) (done : Nat) (r : ArenaReport) : IO Unit :=
     IO.eprintln s!"  {league} {name}: {done} deals, diff {round2 (ArenaReport.mean r.diffs)}"
   let mut fields : List (String × Json) := []
@@ -223,8 +229,8 @@ def runMatch (sub : Submission) (hello : Hello) (cfg : Config) (league : String)
   else
     let r ← runArena mkSub mkHouse cfg.deals cfg.seed cfg.parallel (progress "deals")
     fields := arenaJson r ++ [("by_game", declaredByGame r)]
-  sub.closeAll
-  let times := (← sub.stats.times.get).extract before
+  closeAll
+  let times := (← stats.times.get).extract before
   let bidTimes := times.filterMap fun (ty, ns) => if ty == "play" then none else some ns
   let playTimes := times.filterMap fun (ty, ns) => if ty == "play" then some ns else none
   let invalid ← tally.invalid.get
@@ -234,6 +240,12 @@ def runMatch (sub : Submission) (hello : Hello) (cfg : Config) (league : String)
         Json.mkObj [("request", Json.str ty), ("error", Json.str e)])),
      ("delegated", Lean.toJson (← tally.delegated.get)),
      ("time_bidding", timingJson bidTimes), ("time_play", timingJson playTimes)])
+
+/-- Run one match league of a submission. -/
+def runMatch (sub : Submission) (hello : Hello) (cfg : Config) (league : String) : IO Json :=
+  runMatchWith (fun tally bidding play seed => do
+      seatAgent sub hello tally seed (← houseAgent seed) bidding play)
+    sub.stats sub.closeAll hello cfg league
 
 /-- Which leagues a submission can enter. -/
 def capableOf (hello : Hello) (league : String) : Bool :=

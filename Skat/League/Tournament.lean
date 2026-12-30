@@ -762,6 +762,14 @@ structure Entrant where
   sub : Submission
   /-- One counter per match league. -/
   tallies : Array (String × Tally)
+  /-- A rule set, interpreted by the referee (`sub` then only keeps the times). -/
+  rules : Option RuleSet.RuleSet := none
+
+/-- The agents of an entrant in a league with counters `tally`. -/
+def Entrant.factory (e : Entrant) (tally : Tally) (bidding play : Bool) : AgentFactory :=
+  match e.rules with
+  | some rs => rulesFactory e.name rs e.sub.stats bidding play
+  | none => fun seed => do seatAgent e.sub e.hello tally seed (← houseAgent seed) bidding play
 
 /-- Run `f` on every item with `parallel` workers; the results in item order. -/
 def pool {α β : Type} [Inhabited β] (items : Array α) (parallel : Nat) (f : α → IO β) :
@@ -788,7 +796,7 @@ def runLeague (s : Settings) (l : String) (js : Array Job) (entrants : Array Ent
     if n == houseName then return houseAgent
     let some e := entrants.find? (·.name == n) | throw (IO.userError s!"unknown participant {n}")
     let some tally := (e.tallies.find? (·.1 == l)).map (·.2) | throw (IO.userError s!"no tally for {l}")
-    return fun seed => do seatAgent e.sub e.hello tally seed (← houseAgent seed) (l != "play") (l != "bidding")
+    return e.factory tally (l != "play") (l != "bidding")
   let items := js.zipIdx.flatMap fun (j, k) => ((List.range (j.hi - j.lo)).toArray.map (k, j.lo + ·))
   let done ← IO.mkRef 0
   let res ← pool items parallel fun (k, i) => do
