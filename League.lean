@@ -83,7 +83,8 @@ commands:
                 and by Seeger-Fabian points (prototype)
   play          play against two engines in the browser (see docs/play.md)
   rules         check rule files (FILE ...) and print their complexity: rules, nodes,
-                bits of their code, gzip-compressed bytes (see docs/rules.md); --canonical
+                bits of their code (all, and those of the play and the bidding league),
+                gzip-compressed bytes (see docs/rules.md); --canonical
                 prints them in canonical form
 
 Registry entries are built and run in containers (--sandbox docker, the default
@@ -96,7 +97,8 @@ options:
   --registry FILE    registry (default submissions.toml)
   --only A,B         only these registry entries
   --path DIR         a submission directory instead of the registry (repeatable)
-  --rules FILE       a rule set (docs/rules.md) instead of the registry (repeatable; with --path)
+  --rules FILE       a rule set (docs/rules.md) instead of the registry, named rules-<name of FILE>
+                     (repeatable; with --path)
   --leagues L        comma separated: open, play, bidding, full (default all)
   --games G          game patterns of open positions and play games (default suit,grand,null)
   --positions N      open-league positions per game pattern (default 9)
@@ -831,13 +833,14 @@ def tournamentCmd (o : Options) : IO UInt32 := do
 def rulesCmd (o : Options) : IO UInt32 := do
   if o.files.isEmpty then throw (IO.userError "rules needs rule files")
   let mut ok := true
-  IO.println "| Rule set | Rules | Nodes | Bits | gzip bytes |\n| --- | --- | --- | --- | --- |"
+  IO.println "| Rule set | Rules | Nodes | Bits | Play | Bidding | gzip bytes |\n| --- | --- | --- | --- | --- | --- | --- |"
   for f in o.files do
     try
       let (rs, _) ← loadRuleFile f
       let code ← codeSize "." #[f] true
       if o.canonical then IO.eprintln s!"{f}:\n{rs.render}"
-      IO.println s!"| {f} | {rs.ruleCount} | {rs.nodes} | {rs.bits} | {code.gzipBytes} |"
+      let inLeague (l : String) (there : Bool) : String := if there then toString (rs.leagueBits l) else "–"
+      IO.println s!"| {f} | {rs.ruleCount} | {rs.nodes} | {rs.bits} | {inLeague "play" rs.play.isSome} | {inLeague "bidding" rs.game.isSome} | {code.gzipBytes} |"
     catch e =>
       IO.eprintln (toString e)
       ok := false
