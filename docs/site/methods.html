@@ -143,6 +143,31 @@ would need more has fewer deals in all leagues, in proportion. All of these are 
 <code>skat-league plan</code>; the deals of every tournament are in its JSON
 (<code>config.deals_by_league</code>), and its plan is kept with the run of the workflow.</p>
 
+<h2 id="complexity">Rule-based engines and complexity</h2>
+<p>A <em>rule-based engine</em> decides every move by ordered rules <code>condition → action</code>
+over a fixed vocabulary of what its seat can see (its cards, the cards played, the trumps still out,
+the roles, the bid, the current trick, …), without search, simulation or learned weights. Rule
+sets are written in a small language
+(<a href="https://github.com/chrisflav/skat/blob/master/docs/rules.md">docs/rules.md</a>) and
+interpreted by the referee itself; an action that is not legal falls through to the next rule.
+They enter the match leagues like any submission (registry entries with
+<code>kind = "rules"</code>) and are rated the same way.</p>
+<ul>
+<li><strong>Bits</strong> (rule sets): the exact length of the rule set's code word in a prefix
+code of its syntax tree: one bit per section, one bit per rule, ⌈log₂ n⌉ bits per symbol of a
+class of n (card sets 6, numbers 4, conditions 5, game actions 3, hand actions 1), k − 1 bits for
+the k arguments of <code>and</code>/<code>or</code>, and Elias gamma for numbers.</li>
+<li><strong>~ bits</strong> (other engines): 8 × the gzip-compressed bytes of the declared source
+files, a side figure of another kind (program text, not rules), not directly comparable with the
+exact bits.</li>
+<li><strong>Δ vs best engine</strong>: the mean difference, in points per seat-game, to the
+participant with the highest rating that is not a rule set (the house agent included) in their
+duplicate match on the same deals.</li>
+<li><strong>Pareto frontier</strong>: a participant is on it if no other has at most its bits and
+at least its rating. The charts draw the frontier of the rule sets, whose metric is exact, as a
+staircase: the best rating reached with at most so many bits.</li>
+</ul>
+
 <h2 id="fairness">Fair play and how it is enforced</h2>
 <p>Every submission is built into a container image and every process of it runs in a container
 of its own (<code>--sandbox docker</code>):</p>

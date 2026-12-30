@@ -1125,6 +1125,8 @@ def main (args : List String) : IO UInt32 := do
     for t in ← targets o do
       try
         if let some e := t.error then throw (IO.userError e)
+        -- a rule set has no assets
+        if t.rules.isSome then continue
         let m ← t.manifest o
         for p in ← placeAssets o.assets (← IO.currentDir) t.dir t.isLocal m do
           IO.println s!"{t.name}\t{p.asset.path}\t{p.bytes}\t{p.asset.sha256}"
