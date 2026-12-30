@@ -51,8 +51,10 @@ def setupFor (p : Pattern) (deal : Deal) : Setup := Id.run do
 /-- The bid of every game the harness sets up. -/
 def setupBid : Nat := 18
 
-/-- Play a set-up game with three agents (the play league's `DealRunner`). -/
-def playSetup (agents : Vector Agent 3) (s : Setup) : IO DealRecord := do
+/-- Play a set-up game with three agents (the play league's `DealRunner`); `watch` sees every
+decision of the card play (`playCards`). -/
+def playSetup (agents : Vector Agent 3) (s : Setup) (watch : PlayState → PlayView → IO Unit := fun _ _ => pure ()) :
+    IO DealRecord := do
   for k in [0:3] do
     let seat := seatOf k
     agents[seat].newDeal seat s.hands[seat]
@@ -60,7 +62,7 @@ def playSetup (agents : Vector Agent 3) (s : Setup) : IO DealRecord := do
   for k in [0:3] do
     agents[seatOf k].observe (.declared s.declarer s.contract shown)
   let history : Vector Nat 3 := (#v[0, 0, 0] : Vector Nat 3).set s.declarer setupBid
-  let state ← playCards agents s.contract s.declarer setupBid s.hands s.skat history
+  let state ← playCards agents s.contract s.declarer setupBid s.hands s.skat history (watch := watch)
   let result := scoreGame s.contract s.declarer setupBid (s.deal.hands[s.declarer] ∪ s.deal.skat)
     state.outcome
   for k in [0:3] do

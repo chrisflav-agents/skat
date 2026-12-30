@@ -195,19 +195,23 @@ def restrict (hello : Hello) (p : Pattern) : Option Pattern :=
 Run one match league; `league` is `play`, `bidding` or `full`. The agents of
 the entrant come from `entrant` (given the counters of the league, whether it
 bids and whether it plays the cards); `stats` has the times of its answers and
-`closeAll` stops what is left of it after the match.
+`closeAll` stops what is left of it after the match. The opponents come from
+`house` (the house agent). The results as JSON, and the report of the arena
+(all patterns of the play league together).
 -/
-def runMatchWith (entrant : Tally → Bool → Bool → AgentFactory) (stats : Stats) (closeAll : IO Unit)
-    (hello : Hello) (cfg : Config) (league : String) : IO Json := do
+def runMatchReport (entrant : Tally → Bool → Bool → AgentFactory) (stats : Stats) (closeAll : IO Unit)
+    (hello : Hello) (cfg : Config) (league : String) (house : AgentFactory := houseAgent)
+    (quiet : Bool := false) : IO (Json × ArenaReport) := do
   let tally ← Tally.new
   let bidding := league != "play"
   let play := league != "bidding"
-  let mkHouse : AgentFactory := houseAgent
+  let mkHouse : AgentFactory := house
   let mkSub : AgentFactory := entrant tally bidding play
   let before := (← stats.times.get).size
   let progress (name : String) (done : Nat) (r : ArenaReport) : IO Unit :=
-    IO.eprintln s!"  {league} {name}: {done} deals, diff {round2 (ArenaReport.mean r.diffs)}"
+    unless quiet do IO.eprintln s!"  {league} {name}: {done} deals, diff {round2 (ArenaReport.mean r.diffs)}"
   let mut fields : List (String × Json) := []
+  let mut report : ArenaReport := {}
   if league == "play" then
     let mut byGame : List (String × Json) := []
     let mut all : ArenaReport := {}
@@ -226,20 +230,27 @@ def runMatchWith (entrant : Tally → Bool → Bool → AgentFactory) (stats : S
                       declaredWon := all.b.declaredWon + r.b.declaredWon }
                diffs := all.diffs ++ r.diffs, passed := all.passed + r.passed }
     fields := arenaJson all ++ [("by_game", Json.mkObj byGame)]
+    report := all
   else
     let r ← runArena mkSub mkHouse cfg.deals cfg.seed cfg.parallel (progress "deals")
     fields := arenaJson r ++ [("by_game", declaredByGame r)]
+    report := r
   closeAll
   let times := (← stats.times.get).extract before
   let bidTimes := times.filterMap fun (ty, ns) => if ty == "play" then none else some ns
   let playTimes := times.filterMap fun (ty, ns) => if ty == "play" then some ns else none
   let invalid ← tally.invalid.get
-  return Json.mkObj (fields ++
+  return (Json.mkObj (fields ++
     [("invalid", Lean.toJson invalid.size),
      ("invalid_examples", Json.arr ((invalid.extract 0 10).map fun (ty, e) =>
         Json.mkObj [("request", Json.str ty), ("error", Json.str e)])),
      ("delegated", Lean.toJson (← tally.delegated.get)),
-     ("time_bidding", timingJson bidTimes), ("time_play", timingJson playTimes)])
+     ("time_bidding", timingJson bidTimes), ("time_play", timingJson playTimes)]), report)
+
+/-- Run one match league (`runMatchReport`), its results as JSON. -/
+def runMatchWith (entrant : Tally → Bool → Bool → AgentFactory) (stats : Stats) (closeAll : IO Unit)
+    (hello : Hello) (cfg : Config) (league : String) : IO Json :=
+  (·.1) <$> runMatchReport entrant stats closeAll hello cfg league
 
 /-- Run one match league of a submission. -/
 def runMatch (sub : Submission) (hello : Hello) (cfg : Config) (league : String) : IO Json :=
