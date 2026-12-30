@@ -1012,7 +1012,7 @@ def testSite : TestM Unit := do
   check "site: complexity page" (has cx "class=\"frontier\"" && has cx "club-player" && has cx "~7264"
     && has cx "Frontier (rule sets)" && has cx "id=\"bidding\"" && has cx "id=\"full\"")
   check "site: the bits of each league" (has (rfile "leagues/play.html") "rules-classic: 315 bits"
-    && has (rfile "leagues/bidding.html") "rules-classic: 471 bits" && has (rfile "leagues/full.html") "rules-classic: 790 bits")
+    && has (rfile "leagues/bidding.html") "rules-classic: 473 bits" && has (rfile "leagues/full.html") "rules-classic: 790 bits")
   check "site: a chart of the difference to the best engine" (has cx "Δ vs the best engine" && has cx "Description length against Δ vs best engine")
   check "site: no frontier across kinds" (!has cx "Frontier (all)")
   check "site: rule sets as circles, engines as squares" (has cx "<circle class=\"rules\"" && has cx "<rect class=\"engine\"")
@@ -1837,7 +1837,7 @@ def testRuleSets : TestM Unit := do
     [("minimal", 3, 56), ("trump-out", 6, 204), ("classic", 18, 790), ("club-player", 31, 1767)]
   -- the sections each league charges: play the play rules, bidding game, hand and discard, full all
   let leagueBits : List (String × Nat × Nat × Nat) :=
-    [("minimal", (7, 45, 56)), ("trump-out", (130, 70, 204)), ("classic", (315, 471, 790)), ("club-player", (838, 925, 1767))]
+    [("minimal", (7, 47, 56)), ("trump-out", (130, 72, 204)), ("classic", (315, 473, 790)), ("club-player", (838, 927, 1767))]
   for (f, n, bits) in expected do
     let text ← IO.FS.readFile s!"rules/{f}.skr"
     match parse text with
@@ -1924,11 +1924,32 @@ def testRuleSets : TestM Unit := do
   check "rules: exhausted decisions are reported" ((← reports.get) > 0)
   -- in a league: as invalid answers
   let tallyX ← League.Tally.new
-  let fx := League.rulesFactory "x" (parse! ("(play (default (or " ++ String.join (List.replicate 3000 "legal ") ++ ")))"))
-    (← League.Stats.new) tallyX false true
+  -- (larger than any rule file may be: those never run out of steps)
+  let huge : RuleSet := { play := some { default := .union (List.replicate (defaultSteps + 1) (.atom .legal)) } }
+  let fx := League.rulesFactory "x" huge (← League.Stats.new) tallyX false true
   let houseX ← fx 1
   let _ ← houseX.play (ruleView 1 0 0 (.suit .clubs) "SA S10 H7 CJ" "S7")
   check "rules: out of steps in a league is an invalid answer" ((← tallyX.invalid.get).size == 1)
+  -- the largest rule file within the bounds decides within the budget
+  let wideOk := "(play (default (or " ++ String.join (List.replicate 4990 "legal ") ++ ")))"
+  match parse wideOk with
+  | .error e => check "rules: a file at the bound of nodes parses" false e
+  | .ok rs =>
+    let (_, outWide) := playCard rs.play.get! (ruleView 1 0 0 (.suit .clubs) "SA S10 H7 CJ" "S7")
+    check "rules: a file at the bound of nodes never runs out of steps" (!outWide)
+  -- a hand game decision out of steps in both its steps is one exhausted decision
+  let handReports ← IO.mkRef (0 : Nat)
+  let simpleH ← AI.simpleAgent "simple" .firstLegal 1
+  let aH ← agent "h" (parse! "(game (when forehand grand) (default grand)) (hand (when forehand hand) (default hand))")
+    simpleH 0 (fun _ => handReports.modify (· + 1))
+  let vH : AuctionView := { seat := 0, hand := cards! "CJ SJ HJ DJ CA C10 CK SA HA DA", history := #v[0, 0, 0] }
+  let _ ← aH.playHand vH 18
+  check "rules: a hand game decision out of steps counts once" ((← handReports.get) == 1) s!"{← handReports.get}"
+  let discardReports ← IO.mkRef (0 : Nat)
+  let aD ← agent "d" (parse! "(game (when forehand grand) (default grand)) (discard (when forehand hand) (default hand))")
+    simpleH 0 (fun _ => discardReports.modify (· + 1))
+  let _ ← aD.discard vH (vH.hand ∪ cards! "S7 H7") 18
+  check "rules: a discard out of steps counts once" ((← discardReports.get) == 1) s!"{← discardReports.get}"
   -- hidden information: a defender sees no skat, and its points are those of the tricks
   let t1 : Trick := { leader := seatOf 0, cards := #[card! "SA", card! "S10", card! "SK"] }
   let t2 : Trick := { leader := seatOf 1, cards := #[card! "HK", card! "H8", card! "H9"] }

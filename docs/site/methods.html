@@ -158,8 +158,8 @@ code of its syntax tree: one bit per section, one bit per rule, ⌈log₂ n⌉ b
 class of n (card sets 6, numbers 4, conditions 5, game actions 3, hand actions 1), k − 1 bits for
 the k arguments of <code>and</code>/<code>or</code>, and Elias gamma for numbers. A league charges
 the sections the rule set plays there: the play league the card play, the bidding league the game,
-hand game and discard rules, the full league everything (the section bits included); the house
-agent plays the rest.</li>
+hand game and discard rules (with a bit each for whether hand game and discard rules are there),
+the full league everything (the section bits included); the house agent plays the rest.</li>
 <li><strong>~ bits</strong> (other engines): 8 × the gzip-compressed bytes of the declared source
 files, a side figure of another kind (program text, not rules), not directly comparable with the
 exact bits, and the same in every league. Engines that declare no source files have none.</li>
@@ -172,9 +172,10 @@ has at most its bits and at least its rating. The charts draw it as a staircase:
 rule sets and programs, whose figures measure different things.</li>
 </ul>
 <p>The referee parses and interprets rule sets itself, so it bounds them: at most 64 KiB, 5000
-nodes, lists 24 deep and 256 rules per file (a larger file is refused), and 2500 evaluation steps
+nodes, lists 24 deep and 256 rules per file (a larger file is refused), and 5000 evaluation steps
 per decision (a decision out of steps is made by the fixed last resort and counted as an invalid
-answer).</p>
+answer; a decision evaluates every node at most once, so a rule file within the bounds never runs
+out).</p>
 
 <h2 id="fairness">Fair play and how it is enforced</h2>
 <p>Every submission is built into a container image and every process of it runs in a container

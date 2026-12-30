@@ -15,10 +15,10 @@ The examples in [`rules/`](../rules) are classic rules of thumb of different siz
 
 | Rule set | Rules | Bits | Play | Bidding | What it does |
 | --- | --- | --- | --- | --- | --- |
-| [`minimal`](../rules/minimal.skr) | 3 | 56 | 7 | 45 | the long suit game with six trumps; the lowest legal card |
-| [`trump-out`](../rules/trump-out.skr) | 6 | 204 | 130 | 70 | the declarer draws trumps; take the trick if possible, else throw the poorest card |
-| [`classic`](../rules/classic.skr) | 18 | 790 | 315 | 471 | grand, long suit and null by counting; draw trumps, cash sure winners, lead the long suit, Schmieren, win cheaply last |
-| [`club-player`](../rules/club-player.skr) | 31 | 1767 | 838 | 925 | the classic rules with more care for null, hand games, void suits and the middle seat |
+| [`minimal`](../rules/minimal.skr) | 3 | 56 | 7 | 47 | the long suit game with six trumps; the lowest legal card |
+| [`trump-out`](../rules/trump-out.skr) | 6 | 204 | 130 | 72 | the declarer draws trumps; take the trick if possible, else throw the poorest card |
+| [`classic`](../rules/classic.skr) | 18 | 790 | 315 | 473 | grand, long suit and null by counting; draw trumps, cash sure winners, lead the long suit, Schmieren, win cheaply last |
+| [`club-player`](../rules/club-player.skr) | 31 | 1767 | 838 | 927 | the classic rules with more care for null, hand games, void suits and the middle seat |
 
 Bits is the whole rule set (what the full league charges), Play and Bidding the bits the play
 and the bidding league charge (see [Complexity per league](#complexity-per-league)).
@@ -190,8 +190,14 @@ sections it uses there (`Skat.RuleSet.leagueBits`, `complexity.league_bits` in t
 | League | Rule set decides | Bits charged |
 | --- | --- | --- |
 | `play` | the card play | the `play` section |
-| `bidding` | auction, hand game, skat and declaration | the `game`, `hand` and `discard` sections |
+| `bidding` | auction, hand game, skat and declaration | the `game`, `hand` and `discard` sections, and 2 bits for whether `hand` and `discard` are there |
 | `full` | everything | the whole rule set, the four bits of which sections there are included |
+
+The bits of each league are those of a code word of their own that can be read back: a rule
+set of the play league always has `play` rules and one of the bidding league `game` rules, so
+those need no bit for whether they are there, while `hand` and `discard` rules are optional.
+(The play and the bidding bits of a rule set with all its sections add up to 2 less than the
+full bits: the bits of whether `game` and `play` are there.)
 
 The house agent plays the rest, the same for everyone, so a rule set is not charged for rules
 it does not play.
@@ -218,13 +224,22 @@ without a sandbox. So it bounds both (`Skat.RuleSet.Limits`, `Skat.RuleSet.defau
 | nodes (words and lists) | 5000 | refused |
 | lists nested in lists | 24 deep | refused |
 | rules, defaults included | 256 | refused |
-| steps of one decision (one per node evaluated) | 2500 | the last resort decides; counted as an invalid answer of the league |
+| steps of one decision (one per node of an expression evaluated) | 5000 | the last resort decides; counted as an invalid answer of the league |
 
 A refused file gets a message naming the bound (and the place, for nodes and depth); a
 registry entry that is refused has an error in the results like a submission that does not
-build. The reader keeps one frame per open list, so no file makes it, or anything working on
-the syntax tree, recurse deeper than the bound. The examples are far inside every bound: the
-largest has 325 nodes.
+build. The reader does not recurse: it is a loop with a stack of the open lists, and refuses
+the file as soon as that stack is deeper than the bound. The parser and every function on the
+syntax tree recurse once per nested list, so at most that deep. The examples are far inside
+every bound: the largest has 325 nodes.
+
+A decision evaluates every node of its list at most once (the condition of a rule, then its
+action), and every node it evaluates is a word or a list of the file, so a rule set within the
+bound of nodes never runs out of steps. The step budget, as large as that bound, guards the
+interpreter against rule sets made in another way than by reading a file (the tests build
+larger ones). The hand game decision (the game, then hand or not) and the discard (the game,
+then two cards) take several budgets, one per step; a decision that runs out in any of them
+counts once.
 
 ## Rule sets in the leagues
 

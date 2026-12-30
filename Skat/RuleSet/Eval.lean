@@ -116,8 +116,10 @@ resort decides instead.
 -/
 abbrev EvalM := EStateM Unit Nat
 
-/-- The steps a decision may take by default: far more than the largest example needs. -/
-def defaultSteps : Nat := 2500
+/-- The steps a decision may take by default: as many as a rule file may have nodes
+(`Limits.maxNodes`). A decision evaluates every node of its list at most once, and every node
+evaluated is a node of the file, so no rule set read from a file within the bounds runs out. -/
+def defaultSteps : Nat := 5000
 
 @[inline] def tick : EvalM Unit := do
   let n ← get
@@ -409,15 +411,18 @@ def agent (name : String) (rs : RuleSet) (other : Agent) (steps : Nat := default
         bid := fun v min => do
           return if ← report "bid" (wantsBid g v.hand min (fh v) steps) then some min else none
         hold := fun v value => report "hold" (wantsBid g v.hand value (fh v) steps)
+        -- two steps, each with its budget, reported once if either runs out
         playHand := fun v bid => do
-          let c ← report "hand_game" (declareGame g v.hand bid true (fh v) (steps := steps))
-          report "hand_game" (playsHand rs.hand c v.hand bid (fh v) steps)
+          let (c, out) := declareGame g v.hand bid true (fh v) (steps := steps)
+          let (h, out') := playsHand rs.hand c v.hand bid (fh v) steps
+          report "hand_game" (h, out || out')
         discard := fun v twelve bid => do
           let skat := twelve.diff v.hand
-          let c ← report "discard" (declareGame g twelve bid false (fh v) skat steps)
+          let (c, out) := declareGame g twelve bid false (fh v) skat steps
           chosen.set (some c)
           skatRef.set skat
-          report "discard" (discardTwo rs.discard c twelve bid (fh v) skat steps)
+          let (away, out') := discardTwo rs.discard c twelve bid (fh v) skat steps
+          report "discard" (away, out || out')
         declare := fun v bid hand => do
           if hand then return ← report "declare" (declareGame g v.hand bid true (fh v) (steps := steps))
           match ← chosen.get with
