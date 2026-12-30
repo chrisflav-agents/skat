@@ -119,9 +119,14 @@ def bestEngine (ps : Array Point) : Option Point :=
 The behavioural complexity of participant `name` in league `l` from the results
 of `skat-league distill` (`Skat.League.Distill`), at its primary level of
 agreement: the bits of the distilled rule set, whether it reaches the level, the
-lowest agreement of its sections on the test deals (`agreement`, with the lowest bounds of
-their 95% intervals in `agreement_ci`), and the differences to
+lowest agreement of its sections on the test deals (`agreement`), and the differences to
 the house agent of the engine and of the distilled rule set on the same deals.
+
+`agreement_ci` combines the 95% intervals `[loᵢ, hiᵢ]` of the sections (each already the lowest
+bounds of its kinds) as `[min loᵢ, min hiᵢ]`: if every section's interval holds its true
+agreement `pᵢ`, then `min loᵢ ≤ min pᵢ ≤ min hiᵢ`, so the band holds the lowest agreement with
+probability at least `1 − 0.05 k` for `k` sections (a union bound, not an exact 95% interval).
+Sections without decisions (`test_ci` null) do not count.
 -/
 def behaviouralOf (distill : Json) (name l : String) : Json := Id.run do
   let some e := (arrOf (get distill ["engines"])).find? (fun e => strOf (get e ["name"]) == name) | return .null
@@ -142,6 +147,38 @@ def behaviouralOf (distill : Json) (name l : String) : Json := Id.run do
     ("rules", get lv ["rules"]), ("agreement", match agreement with | some a => Lean.toJson a | none => .null),
     ("agreement_ci", ci),
     ("engine_diff", get lg ["engine", "diff"]), ("distilled_diff", get lv ["diff"])]
+
+/-- `j` with only the fields `keys` (those there). -/
+private def only (j : Json) (keys : List String) : Json :=
+  Json.mkObj (keys.filterMap fun k => (j.getObjVal? k).toOption.map (k, ·))
+
+private def mapObj (j : Json) (f : Json → Json) : Json :=
+  match j with
+  | .obj kvs => Json.mkObj (kvs.toList.map fun (k, v) => (k, f v))
+  | _ => .null
+
+/--
+The results of `skat-league distill` as the published results keep them: what the site renders
+and the complexity block reads (`behaviouralOf`), without the rest (the agreement on the
+training and validation deals of every point of the curves, the timings, the sandbox): per
+engine its name, kind and error; per league the engine's difference, per section its samples,
+the curve (leaves, bits, test agreement) and the levels; per level the rule set (bits,
+reached, rules, text) and its difference.
+-/
+def publishedDistill (d : Json) : Json :=
+  let point (pt : Json) : Json := only pt ["leaves", "rules", "bits", "test", "test_ci", "reached"]
+  let sec (sec : Json) : Json := Json.mkObj [("samples", get sec ["samples"]),
+    ("curve", Json.arr ((arrOf (get sec ["curve"])).map fun pt => only pt ["leaves", "bits", "test"])),
+    ("levels", mapObj (get sec ["levels"]) point)]
+  let league (lg : Json) : Json := Json.mkObj [("engine", only (get lg ["engine"]) ["diff"]),
+    ("sections", mapObj (get lg ["sections"]) sec),
+    ("levels", mapObj (get lg ["levels"]) fun x => only x ["bits", "reached", "rules", "text", "diff"])]
+  let engine (e : Json) : Json :=
+    let base := only e ["name", "kind", "error", "exact_bits"]
+    if get e ["leagues"] == .null then base else base.setObjVal! "leagues" (mapObj (get e ["leagues"]) league)
+  Json.mkObj [("kind", get d ["kind"]), ("date", get d ["date"]), ("commit", get d ["commit"]),
+    ("config", only (get d ["config"]) ["seed", "deals", "max_leaves", "levels", "primary"]),
+    ("engines", Json.arr ((arrOf (get d ["engines"])).map engine))]
 
 /-- The complexity block of league `l` (results `lg`): the best engine and every point; with
 the results of `distill`, every point's behavioural complexity (`behaviouralOf`). -/

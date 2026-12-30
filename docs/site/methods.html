@@ -184,7 +184,7 @@ out).</p>
 how many bits does a rule set need to make the engine's decisions?</p>
 <ul>
 <li><strong>Decisions</strong>: per league the engine plays a duplicate match against the house
-agent on fixed deals (by default 8 per game type in the play league, 24 in the bidding and the
+agent on fixed deals (by default 8 per game type in the play league, 48 in the bidding and the
 full league), and every decision the league asks of it is recorded with what its seat could see:
 bids and holds and the declaration (the <code>game</code> rules), the hand game, the discard and
 every card. Every fourth deal is held out, every other of those for the test, the rest to
@@ -201,7 +201,10 @@ declarations).</li>
 <li><strong>Behavioural bits</strong> at level q: per section the rule list with the fewest bits
 whose agreement on the validation deals is at least q, charged as the league charges a rule set.
 Its agreement on the test deals, which play no part in the choice, is what the tables show, with
-a 95% interval; with few deals in the bidding and full leagues it is wide. The level is
+a 95% interval; with few deals in the bidding and full leagues it is wide. An engine's agreement
+in a league is the lowest of its sections, with the band [min lo, min hi] of their intervals: it
+holds the lowest agreement if every section's interval holds its own, so with probability at least
+1 − 0.05 k for k sections (a union bound, not an exact 95% interval). The level is
 <strong>90%</strong> (95% is also reported); "&gt;" marks an engine that does not reach it within
 the size cap (then its best imitation counts).</li>
 <li><strong>Distilled Δ</strong>: the rule set of the 90% level, played in the same league on the

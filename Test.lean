@@ -1059,6 +1059,13 @@ def testSite : TestM Unit := do
     let sub := dfile "submissions/rules-classic.html"
     check "site: the distilled rule sets on the submission page" (has sub "id=\"distilled\"" && has sub "<pre class=\"rules\">"
       && has sub "; author: distilled from rules-classic")
+    -- the published results keep only what the site renders: the same pages, a smaller file
+    let slim := Complexity.publishedDistill distill
+    let sfiles := generate "https://github.com/chrisflav/skat" #[{ file := r0.file, json := withDistill slim }] "<p>METHODS</p>"
+    check "site: the published distill results render the same" (sfiles.map (·.1) == dfiles.map (·.1) &&
+      (sfiles.zip dfiles).all fun ((p, a), (_, b)) => p.startsWith "data/" || a == b)
+    check "site: the published distill results are smaller" (slim.compress.length < distill.compress.length)
+      s!"{slim.compress.length} of {distill.compress.length}"
     -- every value of the distill results is escaped, strings where numbers belong too
     match (Except.ok (forgeJson distill) : Except String Lean.Json) with
     | .error err => check "site: a forged distill fixture" false err
@@ -2161,6 +2168,8 @@ def interpreted {α β : Type} [Inhabited α] (p : Problem α) (pts : Array Dist
 def testDistill : TestM Unit := do
   -- sets of rows
   let r := Rows.ofFn 130 (fun i => i % 3 == 0)
+  check "distill: Markdown cells are text" (League.Distill.mdEsc "a|b <script>*x*\n`y` [l](u)" ==
+    "a\\|b &lt;script&gt;\\*x\\* \\`y\\` \\[l\\](u)")
   check "distill: rows" (r.count == 44 && r.get 129 && !r.get 128 && r.toArray.size == 44
     && (r.and (Rows.ofFn 130 (· < 10))).toArray == #[0, 3, 6, 9]) s!"{r.count}"
   check "distill: all rows" ((Rows.ofFn 200 fun _ => true).count == 200)

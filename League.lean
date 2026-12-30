@@ -170,9 +170,9 @@ crossplay (also --games, --seed, --parallel, --boot, --json, --markdown):
 
 distill (also --leagues, --games, --seed, --parallel, --json, --markdown, the sandbox options):
   --deals N          deals per game pattern (play) or in total (bidding, full) of the
-                     engine against the house agent (default 8 per pattern, 24)
+                     engine against the house agent (default 8 per pattern, 48)
   --deals-play N, --deals-bidding N, --deals-full N   the same for one league
-  --max-leaves N     most rules per section of a distilled rule set (default 32)
+  --max-leaves N     most rules per section of a distilled rule set (default 32, at most 256)
   --max-positions N  most decisions per section and league (default 4000)
   --skr DIR          write the distilled rule sets to DIR/ENGINE-LEAGUE-qLEVEL.skr
   --no-replay        do not play the distilled rule sets
@@ -290,7 +290,7 @@ def parseOptions : List String → Options → Except String Options
       | "--open-seconds" => do pure { o with planOpts.openSeconds := ← flt }
       | "--max-shards" => do pure { o with planOpts.maxShards := max 1 (← num) }
       | "--skr" => pure { o with skr := some value }
-      | "--max-leaves" => do pure { o with maxLeaves := max 1 (← num) }
+      | "--max-leaves" => do pure { o with maxLeaves := min Distill.maxLeavesBound (max 1 (← num)) }
       | "--max-positions" => do pure { o with maxPositions := max 1 (← num) }
       | "--distill" => pure { o with distill := some value }
       | _ => .error s!"unknown option {flag}"
@@ -1106,7 +1106,8 @@ def distillMarkdown (res : Json) : String := Id.run do
       rows := rows.push ([name, l] ++ bits ++ [agree, d (get lg ["engine", "diff"]), d (get lg ["levels", primary, "diff"])])
   let header := ["Engine", "League"] ++ Distill.levels.toList.map (fun q => s!"Bits at {Distill.levelKey q}%") ++
     [s!"Agreement at {primary}% (test deals, 95% interval)", "Engine Δ/game", "Distilled Δ/game"]
-  return "## Behavioural complexity\n\n" ++ table header rows
+  -- the step summary of the distill job shows it: every cell as text
+  return "## Behavioural complexity\n\n" ++ table header (rows.map (·.map Distill.mdEsc))
 
 /-- `distill`: the behavioural complexity of the engines (`Skat.League.Distill`). -/
 def distillCmd (o : Options) : IO UInt32 := do

@@ -991,7 +991,8 @@ leaves (rules), with their bits, and the bits at each level.
 def distillTable (root : String) (run : Json) (l : String) : String := Id.run do
   let es := distilledIn run l
   if es.isEmpty then return ""
-  let maxLeaves := (num? (get run ["distill", "config", "max_leaves"])).getD 32.0
+  -- the columns follow the size cap of the run, within the bound of rules of a rule list
+  let maxLeaves := max 1.0 (min (num? (get run ["distill", "config", "max_leaves"]) |>.getD 32.0) 256.0)
   let mut budgets : Array Nat := #[0, 1]
   while (2 * budgets.back!).toFloat ≤ maxLeaves do budgets := budgets.push (2 * budgets.back!)
   let levels := (arr (get run ["distill", "config", "levels"])).map str

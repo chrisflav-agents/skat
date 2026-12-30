@@ -221,7 +221,7 @@ An engine is a black box speaking the protocol, so its complexity cannot be read
 
 1. **Decisions.** Per league, the engine plays a duplicate match against the house agent on
    fixed deals (those of `skat-league run` for the seed: by default 8 deals per game type in
-   the play league, 24 in the bidding and the full league), and every decision the league asks
+   the play league, 48 in the bidding and the full league), and every decision the league asks
    of it is recorded with what its seat could see, in the terms of the rule language: bids and
    holds (`bid` the value asked about) and the declaration, which the `game` rules make; the
    hand game (`hand`); the two cards put away (`discard`); every card played (`play`). Every
@@ -261,8 +261,14 @@ An engine is a black box speaking the protocol, so its complexity cannot be read
    (shown as "> bits"). Choosing the cheapest of many points that reach `q` favours points that
    are lucky on these deals, so the agreement reported (tables, `test` in the results) is that
    on the test deals, which play no part in the choice, with a 95% Wilson interval (for the
-   `game` rules the lower bounds of both kinds; `test_ci`). A kind without decisions on the test
-   deals is measured on the validation deals instead, one without those on the training deals. The bidding and full leagues have
+   `game` rules the lower bounds of both kinds; `test_ci`, `null` for a section without
+   decisions). A kind without decisions on the test
+   deals is measured on the validation deals instead, one without those on the training deals.
+   The agreement of an engine in a league (`agreement` of `behavioural` in the complexity block)
+   is the lowest of its sections, and its band `agreement_ci` is `[min loᵢ, min hiᵢ]` of the
+   sections' intervals `[loᵢ, hiᵢ]`: if each of the `k` intervals holds its section's agreement,
+   the band holds the lowest one, so it does with probability at least `1 − 0.05 k` (a union
+   bound; not an exact 95% interval). The bidding and full leagues have
    few decisions of the hand game and discard (one each per game won in the auction), so their
    intervals are wide; `--deals-bidding` and `--deals-full` narrow them. The
    engine's **behavioural complexity** in the league is the bits of the rule set made of these
