@@ -2,6 +2,7 @@ import Skat.AI.House
 import Skat.Arena
 import Skat.RuleSet
 import Skat.League.Client
+import Skat.League.Remote
 
 /-!
 # Rule sets in the leagues
@@ -11,7 +12,9 @@ referee interprets it itself: no process, no container. It has the capability
 `bidding` with `game` rules and `play` with `play` rules, and every game type.
 In a league it plays only the phases of that league; the house agent plays the
 rest (and every phase the rule set has no rules for). Its decisions are timed
-like the answers of a submission.
+like the answers of a submission, and a decision that runs out of its step
+budget (`RuleSet.defaultSteps`) is made by the last resort and counted as an
+invalid answer of the league.
 -/
 
 namespace Skat.League
@@ -36,16 +39,18 @@ def timed {α : Type} (stats : Stats) (ty : String) (act : IO α) : IO α := do
 
 /--
 The agents of a rule set for a league: it bids with `bidding` and plays the
-cards with `play`, the house agent of the seat does the rest.
+cards with `play`, the house agent of the seat does the rest. Decisions that
+run out of steps go to `tally` as invalid answers.
 -/
-def rulesFactory (name : String) (rs : RuleSet.RuleSet) (stats : Stats) (bidding play : Bool) :
-    AgentFactory := fun seed => do
+def rulesFactory (name : String) (rs : RuleSet.RuleSet) (stats : Stats) (tally : Tally)
+    (bidding play : Bool) : AgentFactory := fun seed => do
   let house ← AI.houseAgent seed
   let rs := { rs with game := if bidding then rs.game else none
                       hand := if bidding then rs.hand else none
                       discard := if bidding then rs.discard else none
                       play := if play then rs.play else none }
-  let a ← RuleSet.agent name rs house
+  let a ← RuleSet.agent name rs house (exhausted := fun ty =>
+    tally.invalid.modify (·.push (ty, s!"the rules took more than {RuleSet.defaultSteps} steps: the last resort decided")))
   if rs.game.isNone && rs.play.isNone then return a
   let bid := rs.game.isSome
   return { a with
@@ -68,10 +73,14 @@ def rulesComplexityJson (rs : RuleSet.RuleSet) : Json :=
     ("rules", Lean.toJson rs.ruleCount),
     ("league_bits", Json.mkObj (leagues.map fun l => (l, Lean.toJson (rs.leagueBits l))))]
 
-/-- Read and parse a rule file; the error names the file. -/
-def loadRuleFile (path : System.FilePath) : IO (RuleSet.RuleSet × String) := do
+/-- Read and parse a rule file within `lim` (a larger file is not even read); the error
+names the file. -/
+def loadRuleFile (path : System.FilePath) (lim : RuleSet.Limits := {}) : IO (RuleSet.RuleSet × String) := do
+  let size := (← path.metadata).byteSize
+  if size > lim.maxBytes.toUInt64 then
+    throw (IO.userError s!"{path}: the file has {size} bytes, at most {lim.maxBytes} are allowed")
   let text ← IO.FS.readFile path
-  match RuleSet.parse text with
+  match RuleSet.parse text lim with
   | .ok rs => return (rs, text)
   | .error e => throw (IO.userError s!"{path}:{e}")
 

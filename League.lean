@@ -525,7 +525,7 @@ def runRules (o : Options) (t : Target) (file : String) : IO Json := do
   for l in o.cfg.leagues do
     if l == "open" || !capableOf r.hello l then continue
     IO.eprintln s!"  {l} league"
-    let res ← runMatchWith (fun _ bidding play => rulesFactory r.name r.rules r.stats bidding play)
+    let res ← runMatchWith (fun tally bidding play => rulesFactory r.name r.rules r.stats tally bidding play)
       r.stats (pure ()) r.hello o.cfg l
     leagues := leagues ++ [(l, res)]
   return r.fields leagues
@@ -1031,7 +1031,7 @@ def playEngine (o : Options) (aborts : Play.Aborts) (spec : String) : IO Play.En
   if let some e := t.error then throw (IO.userError s!"{spec}: {e}")
   if let some f := t.rules then
     let r ← loadRules t f
-    return .builtin r.name (rulesFactory r.name r.rules r.stats true true)
+    return .builtin r.name (rulesFactory r.name r.rules r.stats (← Tally.new) true true)
   let o := { o with sandbox := some (o.sandbox.getD (if t.registryName.isSome then "docker" else "none")) }
   let m ← t.manifest o
   IO.eprintln s!"== {m.name} ({t.dir}, sandbox {o.sandbox.get!})"

@@ -11,6 +11,22 @@ most once and in this order. Errors name the line and column.
 
 namespace Skat.RuleSet
 
+/--
+Bounds of a rule file. Rule sets come from anyone's repository and the referee
+parses and interprets them itself, so a file that exceeds one of these is
+refused with a message saying which: its size in bytes, the nodes of its
+S-expressions (words and lists), how deep lists nest and the number of rules.
+The parser keeps one stack frame per open list, never more than `maxDepth`, and
+every function on the syntax tree recurses at most that deep.
+-/
+structure Limits where
+  maxBytes : Nat := 65536
+  maxNodes : Nat := 5000
+  maxDepth : Nat := 24
+  /-- Rules, defaults included. -/
+  maxRules : Nat := 256
+deriving Inhabited, Repr
+
 /-- An S-expression with the line and column where it starts. -/
 inductive Sexp where
   | sym (s : String) (line col : Nat)
@@ -26,45 +42,66 @@ def Sexp.show : Sexp → String
 
 private def symChar (c : Char) : Bool := c.isAlphanum || "-+<>=".contains c
 
-/-- Split the text into S-expressions. -/
-def readSexps (text : String) : Except String (List Sexp) := do
+/-- Split the text into S-expressions, within `lim` (bytes, nodes and depth). -/
+def readSexps (text : String) (lim : Limits := {}) : Except String (List Sexp) := do
+  if text.utf8ByteSize > lim.maxBytes then
+    throw s!"the file has {text.utf8ByteSize} bytes, at most {lim.maxBytes} are allowed"
   -- a stack of open lists: start position and the items so far (reversed)
   let mut stack : List (Nat × Nat × List Sexp) := []
+  let mut depth := 0
+  let mut nodes := 0
   let mut top : List Sexp := []
   let mut line := 1
   let mut col := 1
-  let mut cs := text.toList
+  -- in a comment, or the word so far and where it starts
+  let mut comment := false
+  let mut word : Option (String × Nat × Nat) := none
+  let mut p := text.startPos
   while true do
-    match cs with
-    | [] => break
-    | c :: rest =>
-      if c == '\n' then
-        line := line + 1; col := 1; cs := rest
-      else if c == ';' then
-        cs := rest.dropWhile (· != '\n')
-      else if c == ' ' || c == '\t' || c == '\r' then
-        col := col + 1; cs := rest
-      else if c == '(' then
-        stack := (line, col, []) :: stack
-        col := col + 1; cs := rest
-      else if c == ')' then
-        match stack with
-        | [] => throw s!"{line}:{col}: unexpected )"
-        | (l, k, items) :: more =>
-          let e := Sexp.list items.reverse l k
-          stack := more
-          match stack with
-          | [] => top := e :: top
-          | (l', k', items') :: more' => stack := (l', k', e :: items') :: more'
-        col := col + 1; cs := rest
-      else if symChar c then
-        let word := cs.takeWhile symChar
-        let e := Sexp.sym (String.ofList word) line col
+    let c? : Option Char := if h : p ≠ text.endPos then some (p.get h) else none
+    if h : p ≠ text.endPos then p := p.next h
+    -- the end of a word
+    if let some (w, l, k) := word then
+      if !(c?.any symChar) || comment then
+        let e := Sexp.sym w l k
         match stack with
         | [] => top := e :: top
         | (l', k', items') :: more' => stack := (l', k', e :: items') :: more'
-        col := col + word.length; cs := cs.drop word.length
-      else throw s!"{line}:{col}: unexpected character {repr c}"
+        word := none
+    let some c := c? | break
+    if c == '\n' then
+      line := line + 1; col := 1; comment := false
+      continue
+    if comment then continue
+    if c == ';' then
+      comment := true
+    else if c == ' ' || c == '\t' || c == '\r' then
+      pure ()
+    else if c == '(' then
+      nodes := nodes + 1
+      depth := depth + 1
+      if nodes > lim.maxNodes then throw s!"{line}:{col}: more than {lim.maxNodes} nodes"
+      if depth > lim.maxDepth then throw s!"{line}:{col}: lists nested more than {lim.maxDepth} deep"
+      stack := (line, col, []) :: stack
+    else if c == ')' then
+      match stack with
+      | [] => throw s!"{line}:{col}: unexpected )"
+      | (l, k, items) :: more =>
+        let e := Sexp.list items.reverse l k
+        stack := more
+        depth := depth - 1
+        match stack with
+        | [] => top := e :: top
+        | (l', k', items') :: more' => stack := (l', k', e :: items') :: more'
+    else if symChar c then
+      match word with
+      | some (w, l, k) => word := some (w.push c, l, k)
+      | none =>
+        nodes := nodes + 1
+        if nodes > lim.maxNodes then throw s!"{line}:{col}: more than {lim.maxNodes} nodes"
+        word := some (c.toString, line, col)
+    else throw s!"{line}:{col}: unexpected character {repr c}"
+    col := col + 1
   if let (l, k, _) :: _ := stack then throw s!"{l}:{k}: ( is never closed"
   return top.reverse
 
@@ -152,11 +189,11 @@ private def parseAct {α : Type} (table : Array (String × α)) (what : String) 
     | none => bad e what
   | _ => bad e what
 
-/-- Parse a rule set. -/
-def parse (text : String) : Except String RuleSet := do
+/-- Parse a rule set, within `lim` (see `Limits`). -/
+def parse (text : String) (lim : Limits := {}) : Except String RuleSet := do
   let mut rs : RuleSet := {}
   let mut last : Int := -1
-  for e in ← readSexps text do
+  for e in ← readSexps text lim do
     let .list (.sym name _ _ :: items) _ _ := e | bad e "a section (game, hand, discard or play)"
     let some k := sections.findIdx? (· == name) | bad e "a section (game, hand, discard or play)"
     if (k : Int) ≤ last then throw s!"{e.pos}: section {name} repeated or out of order (game, hand, discard, play)"
@@ -169,6 +206,7 @@ def parse (text : String) : Except String RuleSet := do
   if rs.game.isNone && (rs.hand.isSome || rs.discard.isSome) then
     throw "hand and discard rules need game rules"
   if rs.game.isNone && rs.play.isNone then throw "a rule set needs game or play rules"
+  if rs.ruleCount > lim.maxRules then throw s!"{rs.ruleCount} rules, at most {lim.maxRules} are allowed"
   return rs
 
 /--

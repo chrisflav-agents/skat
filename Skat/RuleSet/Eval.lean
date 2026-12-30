@@ -109,32 +109,51 @@ def Ctx.atom (x : Ctx) : SetAtom → CardSet
 
 private def one (c : Option Card) : CardSet := (c.map CardSet.single).getD ∅
 
-partial def Ctx.set (x : Ctx) : SetE → CardSet
-  | .atom a => x.atom a
-  | .union xs => xs.foldl (fun acc e => acc ∪ x.set e) ∅
+/--
+Evaluation within a budget of steps, one per node of an expression evaluated:
+a decision that needs more than its budget stops (`throw ()`) and the last
+resort decides instead.
+-/
+abbrev EvalM := EStateM Unit Nat
+
+/-- The steps a decision may take by default: far more than the largest example needs. -/
+def defaultSteps : Nat := 2500
+
+@[inline] def tick : EvalM Unit := do
+  let n ← get
+  if n == 0 then throw ()
+  set (n - 1)
+
+partial def Ctx.set (x : Ctx) (e : SetE) : EvalM CardSet := do
+  tick
+  match e with
+  | .atom a => return x.atom a
+  | .union xs => xs.foldlM (fun acc e => return acc ∪ (← x.set e)) ∅
   | .inter xs => match xs with
-    | [] => ∅
-    | e :: es => es.foldl (fun acc e => acc ∩ x.set e) (x.set e)
-  | .minus a b => (x.set a).diff (x.set b)
+    | [] => return ∅
+    | e :: es => es.foldlM (fun acc e => return acc ∩ (← x.set e)) (← x.set e)
+  | .minus a b => return (← x.set a).diff (← x.set b)
   | .pick f s =>
-    let s := x.set s
-    match f with
+    let s ← x.set s
+    return match f with
     | .highest => one (x.highest s) | .lowest => one (x.lowest s)
     | .richest => one (x.richest s) | .poorest => one (x.poorest s)
     | .longest => x.byGroup s true | .shortest => x.byGroup s false
 
-partial def Ctx.num (x : Ctx) : NumE → Nat
-  | .lit n => n
-  | .atom .trickPos => x.trickPos
-  | .atom .tricks => x.tricks
-  | .atom .bid => x.bid
-  | .atom .myPoints => x.myPoints
-  | .atom .theirPoints => x.theirPoints
-  | .count s => (x.set s).size
-  | .points s => (x.set s).points
-  | .add a b => x.num a + x.num b
+partial def Ctx.num (x : Ctx) (e : NumE) : EvalM Nat := do
+  tick
+  match e with
+  | .lit n => return n
+  | .atom .trickPos => return x.trickPos
+  | .atom .tricks => return x.tricks
+  | .atom .bid => return x.bid
+  | .atom .myPoints => return x.myPoints
+  | .atom .theirPoints => return x.theirPoints
+  | .count s => return (← x.set s).size
+  | .points s => return (← x.set s).points
+  | .add a b => return (← x.num a) + (← x.num b)
   -- natural numbers: `(- 3 5)` is 0
-  | .sub a b => x.num a - x.num b
+  | .sub a b => return (← x.num a) - (← x.num b)
 
 def Ctx.boolAtom (x : Ctx) : BoolAtom → Bool
   | .declarer => x.declarer
@@ -148,29 +167,51 @@ def Ctx.boolAtom (x : Ctx) : BoolAtom → Bool
   | .handGame => x.game.any (·.hand)
   | .forehand => x.forehand
 
-partial def Ctx.cond (x : Ctx) : Cond → Bool
-  | .atom a => x.boolAtom a
-  | .and xs => xs.all x.cond
-  | .or xs => xs.any x.cond
-  | .not c => !x.cond c
+partial def Ctx.cond (x : Ctx) (e : Cond) : EvalM Bool := do
+  tick
+  match e with
+  | .atom a => return x.boolAtom a
+  | .and xs => xs.allM x.cond
+  | .or xs => xs.anyM x.cond
+  | .not c => return !(← x.cond c)
   | .cmp op a b =>
-    let (a, b) := (x.num a, x.num b)
-    match op with
+    let (a, b) := (← x.num a, ← x.num b)
+    return match op with
     | .lt => a < b | .le => a ≤ b | .eq => a == b | .ge => a ≥ b | .gt => a > b
-  | .any s => !(x.set s).isEmpty
+  | .any s => return !(← x.set s).isEmpty
+
+/-- What the rules of a list decide: an action, none of them (every one fell through), or
+nothing within the step budget. -/
+inductive Decision (β : Type) where
+  | rule (b : β)
+  | none
+  | exhausted
+deriving Inhabited, BEq, Repr
+
+/-- The decision if the rules made one, else `dflt`; and whether they ran out of steps. -/
+def Decision.getD {β : Type} : Decision β → β → β × Bool
+  | .rule b, _ => (b, false)
+  | .none, d => (d, false)
+  | .exhausted, d => (d, true)
 
 /-- The first rule whose condition holds and whose action `legal` accepts, else the default
-if accepted. -/
-def RuleList.decide {α β : Type} (l : RuleList α) (x : Ctx) (legal : α → Option β) : Option β := Id.run do
-  for (c, a) in l.rules do
-    if x.cond c then
-      if let some b := legal a then return some b
-  return legal l.default
+if accepted, within `steps`. -/
+def RuleList.decide {α β : Type} (l : RuleList α) (x : Ctx) (legal : α → EvalM (Option β))
+    (steps : Nat := defaultSteps) : Decision β :=
+  let run : EvalM (Option β) := do
+    for (c, a) in l.rules do
+      if ← x.cond c then
+        if let some b ← legal a then return some b
+    legal l.default
+  match run.run steps with
+  | .ok (some b) _ => .rule b
+  | .ok none _ => .none
+  | .error _ _ => .exhausted
 
 /-- A card action: the lowest card of the set, if it is allowed. -/
-def Ctx.cardOf (x : Ctx) (allowed : CardSet) (e : SetE) : Option Card := do
-  let c ← x.lowest (x.set e)
-  if allowed.contains c then some c else none
+def Ctx.cardOf (x : Ctx) (allowed : CardSet) (e : SetE) : EvalM (Option Card) := do
+  let some c := x.lowest (← x.set e) | return none
+  return if allowed.contains c then some c else none
 
 /-! ## Contexts -/
 
@@ -280,8 +321,8 @@ through if its value with these cards (no schneider) is below the bid; `pass`
 falls through unless `mayPass`.
 -/
 def chooseGame (l : RuleList GameAct) (cards : CardSet) (bid : Nat) (hand mayPass forehand : Bool)
-    (skat : CardSet := ∅) : Option (Option Contract) :=
-  l.decide (gameCtx cards bid forehand skat) fun a =>
+    (skat : CardSet := ∅) (steps : Nat := defaultSteps) : Decision (Option Contract) :=
+  l.decide (gameCtx cards bid forehand skat) (steps := steps) fun a => pure <|
     match contractOf a cards hand with
     | none => if mayPass then some none else none
     | some c => if biddableValue c cards ≥ bid then some (some c) else none
@@ -297,80 +338,95 @@ def lastResortGame (cards : CardSet) (hand : Bool) : Contract := Id.run do
       n := m
   return { kind := .suit best, hand }
 
-/-- The game to declare: from the rules, else the last resort. -/
+/-- The game to declare: from the rules, else the last resort; and whether the rules ran out
+of steps. -/
 def declareGame (l : RuleList GameAct) (cards : CardSet) (bid : Nat) (hand forehand : Bool)
-    (skat : CardSet := ∅) : Contract :=
-  match chooseGame l cards bid hand false forehand skat with
-  | some (some c) => c
-  | _ => lastResortGame cards hand
+    (skat : CardSet := ∅) (steps : Nat := defaultSteps) : Contract × Bool :=
+  match chooseGame l cards bid hand false forehand skat steps with
+  | .rule (some c) => (c, false)
+  | .exhausted => (lastResortGame cards hand, true)
+  | _ => (lastResortGame cards hand, false)
 
-/-- The highest bid the `game` rules make with a ten-card hand at `value`: do they name a game
-worth `value`? -/
-def wantsBid (l : RuleList GameAct) (cards : CardSet) (value : Nat) (forehand : Bool) : Bool :=
-  match chooseGame l cards value false true forehand with
-  | some (some _) => true
-  | _ => false
+/-- Do the `game` rules bid `value` with a ten-card hand: do they name a game worth `value`?
+(Out of steps: pass.) And whether they ran out of steps. -/
+def wantsBid (l : RuleList GameAct) (cards : CardSet) (value : Nat) (forehand : Bool)
+    (steps : Nat := defaultSteps) : Bool × Bool :=
+  match chooseGame l cards value false true forehand (steps := steps) with
+  | .rule (some _) => (true, false)
+  | .exhausted => (false, true)
+  | _ => (false, false)
 
-/-- Two cards to put away from `twelve` for game `c`. -/
+/-- Two cards to put away from `twelve` for game `c`; and whether the rules ran out of steps. -/
 def discardTwo (l : Option (RuleList SetE)) (c : Contract) (twelve : CardSet) (bid : Nat)
-    (forehand : Bool) (skat : CardSet) : CardSet := Id.run do
+    (forehand : Bool) (skat : CardSet) (steps : Nat := defaultSteps) : CardSet × Bool := Id.run do
   let mut left := twelve
   let mut away : CardSet := ∅
+  let mut exhausted := false
   for _ in [0:2] do
     let x := declarerCtx c left bid forehand skat
-    let pick := l.bind fun l => l.decide x (x.cardOf left)
     -- the last resort: the lowest card
-    let card := pick.getD ((x.lowest left).getD left.min)
+    let lowest := (x.lowest left).getD left.min
+    let (card, out) := match l with
+      | some l => (l.decide x (x.cardOf left) steps).getD lowest
+      | none => (lowest, false)
+    exhausted := exhausted || out
     left := left.erase card
     away := away.insert card
-  return away
+  return (away, exhausted)
 
-/-- The card to play: from the rules, else the lowest legal card. -/
-def playCard (l : RuleList SetE) (v : PlayView) : Card :=
+/-- The card to play: from the rules, else the lowest legal card; and whether the rules ran
+out of steps. -/
+def playCard (l : RuleList SetE) (v : PlayView) (steps : Nat := defaultSteps) : Card × Bool :=
   let x := playCtx v
-  match l.decide x (x.cardOf x.legal) with
-  | some c => c
-  | none => (x.lowest x.legal).getD x.legal.min
+  (l.decide x (x.cardOf x.legal) steps).getD ((x.lowest x.legal).getD x.legal.min)
 
-/-- Play a hand game? -/
+/-- Play a hand game? And whether the rules ran out of steps (then: pick up). -/
 def playsHand (l : Option (RuleList HandAct)) (c : Contract) (cards : CardSet) (bid : Nat)
-    (forehand : Bool) : Bool :=
+    (forehand : Bool) (steps : Nat := defaultSteps) : Bool × Bool :=
   match l with
-  | none => false
-  | some l => (l.decide (declarerCtx c cards bid forehand ∅) fun a => some (a == .hand)).getD false
+  | none => (false, false)
+  | some l => (l.decide (declarerCtx c cards bid forehand ∅) (fun a => pure (some (a == .hand))) steps).getD false
 
 /--
 The agent of a rule set. Phases without rules (no `game` rules, no `play`
-rules) are played by `other`, which sees every event.
+rules) are played by `other`, which sees every event. Every decision may take
+`steps` (see `EvalM`); a decision that runs out of them is made by the last
+resort and reported to `exhausted` with the name of its request.
 -/
-def agent (name : String) (rs : RuleSet) (other : Agent) : IO Agent := do
+def agent (name : String) (rs : RuleSet) (other : Agent) (steps : Nat := defaultSteps)
+    (exhausted : String → IO Unit := fun _ => pure ()) : IO Agent := do
   let chosen ← IO.mkRef (none : Option Contract)
   let skatRef ← IO.mkRef (∅ : CardSet)
   let fh (v : AuctionView) : Bool := v.seat == 0
+  let report {α : Type} (ty : String) : α × Bool → IO α
+    | (a, out) => do
+      if out then exhausted ty
+      return a
   let biddingAgent : Agent := match rs.game with
     | none => other
     | some g => {
         name
-        bid := fun v min => pure (if wantsBid g v.hand min (fh v) then some min else none)
-        hold := fun v value => pure (wantsBid g v.hand value (fh v))
+        bid := fun v min => do
+          return if ← report "bid" (wantsBid g v.hand min (fh v) steps) then some min else none
+        hold := fun v value => report "hold" (wantsBid g v.hand value (fh v) steps)
         playHand := fun v bid => do
-          let c := declareGame g v.hand bid true (fh v)
-          pure (playsHand rs.hand c v.hand bid (fh v))
+          let c ← report "hand_game" (declareGame g v.hand bid true (fh v) (steps := steps))
+          report "hand_game" (playsHand rs.hand c v.hand bid (fh v) steps)
         discard := fun v twelve bid => do
           let skat := twelve.diff v.hand
-          let c := declareGame g twelve bid false (fh v) skat
+          let c ← report "discard" (declareGame g twelve bid false (fh v) skat steps)
           chosen.set (some c)
           skatRef.set skat
-          pure (discardTwo rs.discard c twelve bid (fh v) skat)
+          report "discard" (discardTwo rs.discard c twelve bid (fh v) skat steps)
         declare := fun v bid hand => do
-          if hand then return declareGame g v.hand bid true (fh v)
+          if hand then return ← report "declare" (declareGame g v.hand bid true (fh v) (steps := steps))
           match ← chosen.get with
           | some c => return c
-          | none => return declareGame g v.hand bid false (fh v) (← skatRef.get)
+          | none => report "declare" (declareGame g v.hand bid false (fh v) (← skatRef.get) steps)
         play := other.play }
   let play : PlayView → IO Card := match rs.play with
     | none => other.play
-    | some l => fun v => pure (playCard l v)
+    | some l => fun v => report "play" (playCard l v steps)
   return { name
            newDeal := fun s h => do chosen.set none; skatRef.set ∅; other.newDeal s h
            bid := biddingAgent.bid, hold := biddingAgent.hold, playHand := biddingAgent.playHand

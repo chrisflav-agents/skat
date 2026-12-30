@@ -1807,14 +1807,20 @@ def parseErr (t : String) : String := match parse t with
 
 /-- A play view: `seat` to play with `hand`, the trick so far led by `leader`. -/
 def ruleView (seat declarer leader : Nat) (kind : GameKind) (hand : String) (trick : String := "")
-    (tricks : Array Trick := #[]) : PlayView :=
+    (tricks : Array Trick := #[]) (skat : Option CardSet := none) : PlayView :=
   { seat := seatOf seat, hand := cards! hand, declarer := seatOf declarer, contract := { kind }, bid := 18
     tricks, trick := { leader := seatOf leader, cards := if trick.isEmpty then #[] else ((trick.splitOn " ").map card!).toArray }
-    skat := none, openHand := none, auction := #v[0, 0, 0] }
+    skat, openHand := none, auction := #v[0, 0, 0] }
+
+/-- A card set in context `x`, within a generous budget. -/
+def setOf (x : RuleSet.Ctx) (e : SetE) : CardSet :=
+  match (x.set e).run 1000 with
+  | .ok c _ => c
+  | .error _ _ => ∅
 
 def playWith (rules : String) (v : PlayView) : Card :=
   match (parse! rules).play with
-  | some l => playCard l v
+  | some l => (playCard l v).1
   | none => default
 
 def testRuleSets : TestM Unit := do
@@ -1863,6 +1869,84 @@ def testRuleSets : TestM Unit := do
   check "rules: no leading zeros" (parseErr "(play (when (> tricks 07) legal) (default legal))" != "")
   check "rules: game actions" (parseErr "(game (default legal))" != "")
   check "rules: unexpected character" (parseErr "(play (default \"legal\"))" != "")
+  -- the bounds of a rule file
+  let lim : Limits := { maxBytes := 100, maxNodes := 20, maxDepth := 4, maxRules := 3 }
+  let errWith (t : String) (l : Limits := lim) : String := match parse t l with
+    | .error e => e
+    | .ok _ => ""
+  let hasSub (s t : String) : Bool := (s.splitOn t).length > 1
+  check "rules: within the bounds" ((parse "(play (when leading legal) (default hand))" lim).toOption.isSome)
+  check "rules: too many bytes" (hasSub (errWith ("(play (default legal))" ++ "".pushn ' ' 100)) "at most 100")
+    (errWith ("(play (default legal))" ++ "".pushn ' ' 100))
+  check "rules: too many nodes" (hasSub (errWith "(play (when leading legal) (when last legal) (default legal))" { lim with maxNodes := 10 }) "more than 10 nodes")
+  check "rules: too deep" (hasSub (errWith "(play (when (not (not (not leading))) legal) (default legal))") "1:23: lists nested more than 4 deep")
+  check "rules: too many rules" (hasSub (errWith "(play (when leading legal) (when last legal) (when leading legal) (default legal))") "4 rules, at most 3")
+  -- the default bounds: a million open lists are refused at the 25th, not on the stack
+  let deep := "".pushn '(' 1000000
+  check "rules: deep nesting is refused early" (hasSub (errWith deep { maxBytes := 2000000 }) "1:25: lists nested more than 24 deep")
+    (errWith deep { maxBytes := 2000000 })
+  let many := "(play " ++ String.join (List.replicate 300 "(when leading legal) ") ++ "(default legal))"
+  check "rules: at most 256 rules by default" (hasSub (errWith many {}) "301 rules") (errWith many {})
+  let wide := "(play (default (or " ++ String.join (List.replicate 5000 "legal ") ++ ")))"
+  check "rules: at most 5000 nodes by default" (hasSub (errWith wide {}) "nodes") (errWith wide {})
+  check "rules: at most 64 KiB by default" (hasSub (errWith ("(play (default legal))" ++ "".pushn ';' 70000) {}) "at most 65536")
+  -- a file over the bound is refused before it is read
+  IO.FS.createDirAll ".lake/test-rules"
+  IO.FS.writeFile ".lake/test-rules/big.skr" ("(play (default legal))\n" ++ "".pushn ';' 70000)
+  let loaded ← (League.loadRuleFile ".lake/test-rules/big.skr" |>.map (fun _ => "")).toBaseIO
+  check "rules: a large file is not loaded"
+    (match loaded with | .error e => hasSub (toString e) "big.skr: the file has 70023 bytes" | .ok _ => false)
+    (match loaded with | .error e => toString e | .ok _ => "loaded")
+  -- the step budget of a decision: out of steps, the lowest legal card and a report
+  let classic := parse! (← IO.FS.readFile "rules/classic.skr")
+  let vLead := ruleView 0 0 0 (.suit .clubs) "CJ SJ CA S10 S9 HA"
+  let (cFull, outFull) := playCard classic.play.get! vLead
+  let (cOut, outOut) := playCard classic.play.get! vLead (steps := 3)
+  check "rules: the examples decide within the budget" (!outFull && cFull != card! "S9")
+  check "rules: out of steps: the lowest legal card" (outOut && cOut == card! "S9") s!"{repr cOut}"
+  check "rules: out of steps in the auction: pass" ((wantsBid classic.game.get! (cards! "CJ SJ HJ DJ CA C10 CK SA HA DA") 18 false 3) == (false, true))
+  -- whole deals out of steps: legal, every exhausted decision reported
+  let reports ← IO.mkRef (0 : Nat)
+  let mkOut : IO (Vector Agent 3) := do
+    let simple ← AI.simpleAgent "simple" .firstLegal 1
+    let a ← agent "classic" classic simple 4 (fun _ => reports.modify (· + 1))
+    return #v[a, a, a]
+  let rOut ← playDeal (← mkOut) (Deal.random (Rng.ofSeed 5)).1
+  check "rules: a deal out of steps is played" (rOut.result.isSome || rOut.declarer.isNone)
+  check "rules: exhausted decisions are reported" ((← reports.get) > 0)
+  -- in a league: as invalid answers
+  let tallyX ← League.Tally.new
+  let fx := League.rulesFactory "x" (parse! ("(play (default (or " ++ String.join (List.replicate 3000 "legal ") ++ ")))"))
+    (← League.Stats.new) tallyX false true
+  let houseX ← fx 1
+  let _ ← houseX.play (ruleView 1 0 0 (.suit .clubs) "SA S10 H7 CJ" "S7")
+  check "rules: out of steps in a league is an invalid answer" ((← tallyX.invalid.get).size == 1)
+  -- hidden information: a defender sees no skat, and its points are those of the tricks
+  let t1 : Trick := { leader := seatOf 0, cards := #[card! "SA", card! "S10", card! "SK"] }
+  let t2 : Trick := { leader := seatOf 1, cards := #[card! "HK", card! "H8", card! "H9"] }
+  let skat := cards! "D10 DA"
+  let decl := playCtx (ruleView 0 0 0 (.suit .clubs) "CJ H7" (tricks := #[t1, t2]) (skat := some skat))
+  let defn := playCtx (ruleView 1 0 0 (.suit .clubs) "HA H10" (tricks := #[t1, t2]))
+  check "rules: the declarer knows the skat" (decl.skat == skat && (decl.out ∩ skat).isEmpty)
+  check "rules: a defender sees an empty skat" (defn.skat == ∅ && skat.subset defn.out)
+  check "rules: the declarer's points include the skat" (decl.myPoints == 25 + 21 && decl.theirPoints == 4)
+    s!"{decl.myPoints} {decl.theirPoints}"
+  check "rules: a defender's points exclude the skat" (defn.myPoints == 4 && defn.theirPoints == 25)
+    s!"{defn.myPoints} {defn.theirPoints}"
+  -- and in a whole deal: no defender's view has the skat
+  let leaks ← IO.mkRef (0 : Nat)
+  let deal5 := (Deal.random (Rng.ofSeed 5)).1
+  let mkSpy : IO (Vector Agent 3) := do
+    let simple ← AI.simpleAgent "simple" .firstLegal 1
+    let a ← agent "classic" classic simple
+    let spy : Agent := { a with play := fun v => do
+      let x := playCtx v
+      if v.seat != v.declarer && (!x.skat.isEmpty || !(deal5.skat.subset (x.out ∪ x.played))) then
+        leaks.modify (· + 1)
+      a.play v }
+    return #v[spy, spy, spy]
+  let rSpy ← playDeal (← mkSpy) deal5
+  check "rules: defenders never see the skat" (rSpy.declarer.isSome && (← leaks.get) == 0)
   -- the interpreter: the first rule that holds and names a legal card
   let v := ruleView 1 0 0 (.suit .clubs) "SA S10 H7 CJ" "S7"
   check "rules: must follow suit" (playWith "(play (default (lowest legal)))" v == card! "S10")
@@ -1887,18 +1971,18 @@ def testRuleSets : TestM Unit := do
     && x.masters.contains (card! "CJ") && !x.masters.contains (card! "HK"))
   let y := playCtx (ruleView 0 0 0 (.suit .clubs) "S10 S9 HA")
   check "rules: not masters" (!y.masters.contains (card! "S10") && y.masters.contains (card! "HA"))
-  check "rules: long suit" (y.longSuit == (CardSet.ofSuit .spades).erase (card! "SJ") && (y.set (.pick .longest (.atom .hand))) == cards! "S10 S9")
+  check "rules: long suit" (y.longSuit == (CardSet.ofSuit .spades).erase (card! "SJ") && (setOf y (.pick .longest (.atom .hand)) == cards! "S10 S9"))
   check "rules: plain suits without trumps" (x.suits[3] == ∅ && x.trumps.contains (card! "SJ"))
   -- bidding: the long suit game while its value reaches the bid
   let g := (parse! "(game (when (>= (count (and hand trumps)) 6) long-suit) (default pass))").game.get!
   let hand := cards! "CJ SJ HA H10 HK HQ H9 S7 D7 D8"
   -- hearts with 2 matadors: 10 × (2 + 1) = 30
-  check "rules: bids up to the value of the game" (wantsBid g hand 30 false && !wantsBid g hand 33 false)
-  check "rules: passes without the trumps" (!wantsBid g (cards! "CJ HA H10 HK HQ S7 S8 D7 D8 D9") 18 false)
-  check "rules: declares the long suit" (declareGame g hand 30 false false == { kind := .suit .hearts })
-  check "rules: the last resort declaration" (declareGame g hand 48 false false == { kind := .suit .hearts })
+  check "rules: bids up to the value of the game" ((wantsBid g hand 30 false).1 && !(wantsBid g hand 33 false).1)
+  check "rules: passes without the trumps" (!(wantsBid g (cards! "CJ HA H10 HK HQ S7 S8 D7 D8 D9") 18 false).1)
+  check "rules: declares the long suit" ((declareGame g hand 30 false false).1 == { kind := .suit .hearts })
+  check "rules: the last resort declaration" ((declareGame g hand 48 false false).1 == { kind := .suit .hearts })
   let twelve := hand ∪ cards! "C7 S8"
-  let d := discardTwo (parse! "(game (default hearts)) (discard (default (poorest (minus hand trumps))))").discard
+  let (d, _) := discardTwo (parse! "(game (default hearts)) (discard (default (poorest (minus hand trumps))))").discard
     { kind := .suit .hearts } twelve 18 false (cards! "C7 S8")
   check "rules: two cards to discard, no trump" (d.size == 2 && d.subset twelve && (d ∩ (Rules.of (.suit .hearts)).trumps).isEmpty)
   -- whole deals: legal, and deterministic

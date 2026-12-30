@@ -770,7 +770,7 @@ structure Entrant where
 /-- The agents of an entrant in a league with counters `tally`. -/
 def Entrant.factory (e : Entrant) (tally : Tally) (bidding play : Bool) : AgentFactory :=
   match e.rules with
-  | some rs => rulesFactory e.name rs e.sub.stats bidding play
+  | some rs => rulesFactory e.name rs e.sub.stats tally bidding play
   | none => fun seed => do seatAgent e.sub e.hello tally seed (← houseAgent seed) bidding play
 
 /-- Run `f` on every item with `parallel` workers; the results in item order. -/
