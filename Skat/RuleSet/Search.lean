@@ -251,7 +251,7 @@ A mutant of `rs` that fits budget `bits` in league `l`: one mutation, then with
 probability 1/2 another, and so on (at most four); `none` if `tries` attempts
 all exceed the budget or change nothing.
 -/
-def mutant (v : Vocab) (league : String) (bits : Nat) (rs : RuleSet) (g : Rng) (tries : Nat := 24) :
+def mutant (v : Vocab) (league : String) (bits : Nat) (rs : RuleSet) (g : Rng) (tries : Nat := 256) :
     Option RuleSet × Rng := Id.run do
   let mut g := g
   for _ in [0:tries] do

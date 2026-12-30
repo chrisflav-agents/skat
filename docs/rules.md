@@ -362,15 +362,17 @@ which the site draws as a line in the complexity chart of each league.
    and the best rule set of the budget below.
 3. **Search.** From the seed that scores best, a local search: every generation (24 by
    default) a few mutants (4) within the budget, each scored by its duplicate match against
-   the house agent on the training deals (12 per game type in the play league, 24 in the
-   others); the best replaces the current rule set if it scores higher, or as high with no
-   more bits. A mutation adds a rule of the vocabulary of the induction (or a whole rule of the
+   the house agent on the training deals (24 per game type in the play league, 48 in the
+   others); the best replaces the current rule set if it is better by more than one standard
+   error of their paired difference (deal by deal: only the deals where the two decide
+   differently count; `--significance`), so that the search does not chase the luck of a few
+   deals, or if it decides the same on every deal with no more bits. A mutation adds a rule of the vocabulary of the induction (or a whole rule of the
    induced trees), removes or swaps rules, replaces, extends, shortens or negates a condition,
    replaces an action or the default, changes a constant by 1 or 2, or adds or drops the
    `hand` and `discard` sections; up to four at a time. At the end, rules, parts of conditions
    and optional sections that do not lower the score are dropped.
 4. **Evaluation.** The rule set of every budget, and the classic rule sets as landmarks, play
-   the league on **fresh deals** (24 per game type, 72), which play no part in the search: their
+   the league on **fresh deals** (32 per game type, 96), which play no part in the search: their
    difference to the house agent per seat-game there, with its standard error, is the strength
    the site shows. The training score is optimistic: the search chose the rule set for it.
 
@@ -391,8 +393,8 @@ depends on): the same games at a fraction of the time.
 
 `frontier` runs no submission: only rule sets, which the referee interprets, and the house
 agent. `--rules FILE` replaces the landmarks; `--deals-LEAGUE`, `--fresh-deals-LEAGUE`,
-`--teacher-deals-play`, `--teacher-deals-bidding`, `--budgets-LEAGUE`, `--generations` and
-`--children` set the effort. `merge --frontier FILE` puts the results into those of a
+`--teacher-deals-play`, `--teacher-deals-bidding`, `--budgets-LEAGUE`, `--generations`,
+`--children` and `--significance` set the effort. `merge --frontier FILE` puts the results into those of a
 tournament, after checking every rule set: it must parse within the bounds below, enter its
 league and have the bits the results say, within its budget; what fails is left out.
 

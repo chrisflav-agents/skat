@@ -53,15 +53,17 @@ structure Settings where
   games : Array String := #["suit", "grand", "null"]
   budgets : Array (String × Array Nat) := defaultBudgets
   /-- Training deals per league: per game pattern in the play league, in total in the others. -/
-  deals : Array (String × Nat) := #[("play", 12), ("bidding", 24), ("full", 24)]
+  deals : Array (String × Nat) := #[("play", 24), ("bidding", 48), ("full", 48)]
   /-- Fresh deals of the final evaluation, as `deals`. -/
-  freshDeals : Array (String × Nat) := #[("play", 24), ("bidding", 72), ("full", 72)]
+  freshDeals : Array (String × Nat) := #[("play", 32), ("bidding", 96), ("full", 96)]
   /-- Teacher deals: of the card play per game pattern (`play`), of the bidding in total (`bidding`). -/
   teacherDeals : Array (String × Nat) := #[("play", 16), ("bidding", 48)]
   seed : Nat := 1
   parallel : Nat := 4
   generations : Nat := 24
   children : Nat := 4
+  /-- A mutant must be better by more than this many standard errors (`SearchParams.significance`). -/
+  significance : Float := 1.0
   /-- Every `heldOut`-th teacher deal validates or tests the induced rule lists (`Distill.heldOutOf`). -/
   heldOut : Nat := 4
   maxPositions : Nat := 4000
@@ -82,7 +84,7 @@ def Settings.json (s : Settings) : Json :=
     ("budgets", Json.mkObj (s.budgets.toList.map fun (l, bs) => (l, Lean.toJson bs))),
     ("deals", obj s.deals), ("fresh_deals", obj s.freshDeals), ("teacher_deals", obj s.teacherDeals),
     ("seed", Lean.toJson s.seed), ("generations", Lean.toJson s.generations),
-    ("children", Lean.toJson s.children), ("held_out_every", Lean.toJson s.heldOut),
+    ("children", Lean.toJson s.children), ("significance", Lean.toJson s.significance), ("held_out_every", Lean.toJson s.heldOut),
     ("max_positions", Lean.toJson s.maxPositions), ("max_leaves", Lean.toJson s.fit.maxLeaves)]
 
 /-- The configuration of a match of league `l` on `deals` deals of seed `seed`. -/
@@ -254,10 +256,25 @@ def inducedSeeds (t : Teacher) (l : String) (bits : Nat) : Array (String × Rule
 structure Candidate where
   rs : RuleSet
   bits : Nat
-  /-- The mean difference to the house agent per seat-game on the training deals. -/
-  score : Float
+  /-- The difference to the house agent per seat-game on every training deal. -/
+  diffs : Array Float
   origin : String
 deriving Inhabited
+
+/-- The mean difference to the house agent per seat-game on the training deals. -/
+def Candidate.score (c : Candidate) : Float := ArenaReport.mean c.diffs
+
+/-- The mean of the differences `a − b` deal by deal, and its standard error (0 for fewer than
+two deals): the paired comparison of two rule sets on the same deals, where only the deals on
+which they decide differently count. -/
+def pairedGain (a b : Array Float) : Float × Float :=
+  let d := (a.zip b).map fun (x, y) => x - y
+  (ArenaReport.mean d, if d.size < 2 then 0.0 else ArenaReport.stdError d)
+
+/-- Does `a` improve on `b` by more than `z` standard errors of their paired difference? -/
+def Candidate.improves (a b : Candidate) (z : Float) : Bool :=
+  let (m, se) := pairedGain a.diffs b.diffs
+  m > z * se + 1.0e-9
 
 /-- Is `a` better than `b`: a higher score, or as high with fewer bits. -/
 def Candidate.better (a b : Candidate) : Bool :=
@@ -267,6 +284,9 @@ structure SearchParams where
   generations : Nat := 24
   children : Nat := 4
   seed : Nat := 1
+  /-- A mutant replaces the current rule set only if it is better by more than this many
+  standard errors of their paired difference on the training deals (`Candidate.improves`). -/
+  significance : Float := 1.0
 deriving Inhabited
 
 /-- The outcome of the search of a budget: the best rule set, its evaluations and the steps that
@@ -278,8 +298,8 @@ structure SearchResult where
 deriving Inhabited
 
 /-- A score that remembers the rule sets it has seen (by their canonical text). -/
-def cachedScore (score : RuleSet → IO Float) : IO (RuleSet → IO (Float × Bool)) := do
-  let cache ← IO.mkRef (Std.HashMap.emptyWithCapacity : Std.HashMap String Float)
+def cachedScore (score : RuleSet → IO (Array Float)) : IO (RuleSet → IO (Array Float × Bool)) := do
+  let cache ← IO.mkRef (Std.HashMap.emptyWithCapacity : Std.HashMap String (Array Float))
   return fun rs => do
     let k := rs.render
     if let some x := (← cache.get)[k]? then return (x, false)
@@ -288,19 +308,21 @@ def cachedScore (score : RuleSet → IO Float) : IO (RuleSet → IO (Float × Bo
     return (x, true)
 
 /-- Score rule sets at the same time (each match is parallel over its deals as well). -/
-def scoreAll (score : RuleSet → IO (Float × Bool)) (xs : Array RuleSet) : IO (Array (Float × Bool)) := do
+def scoreAll (score : RuleSet → IO (Array Float × Bool)) (xs : Array RuleSet) : IO (Array (Array Float × Bool)) := do
   let tasks ← xs.mapM fun rs => IO.asTask (score rs)
   tasks.mapM fun t => IO.ofExcept t.get
 
 /--
 Search budget `bits` of league `l`: score the seeds that fit (at the same time),
 start from the best (ties: fewer bits, then the first), then for every generation
-score `children` mutants and keep the best of them if it is better
-(`Candidate.better`), or as good with no more bits; at last drop what does not
+score `children` mutants and keep the best of them if it improves on the current
+rule set by more than `significance` standard errors of their paired difference
+(`Candidate.improves`: the search does not chase the luck of a few deals), or
+decides the same on every deal with no more bits; at last drop what does not
 lower the score (`shrinks`). `score` must remember what it scored (`cachedScore`): its
 second component says whether it played a match.
 -/
-def searchBudget (score : RuleSet → IO (Float × Bool)) (v : Vocab) (l : String) (bits : Nat)
+def searchBudget (score : RuleSet → IO (Array Float × Bool)) (v : Vocab) (l : String) (bits : Nat)
     (seeds : Array (String × RuleSet)) (p : SearchParams) : IO (Option SearchResult) := do
   let seeds := seeds.filter fun (_, rs) => fits rs l bits
   if seeds.isEmpty then return none
@@ -308,7 +330,7 @@ def searchBudget (score : RuleSet → IO (Float × Bool)) (v : Vocab) (l : Strin
   let mut evals := (scored.filter (·.2)).size
   let mut first : Option Candidate := none
   for ((origin, rs), (x, _)) in seeds.zip scored do
-    let c := { rs, bits := rs.leagueBits l, score := x, origin }
+    let c := { rs, bits := rs.leagueBits l, diffs := x, origin }
     if first.all (c.better ·) then first := some c
   let some start := first | return none
   let mut cur := start
@@ -326,12 +348,14 @@ def searchBudget (score : RuleSet → IO (Float × Bool)) (v : Vocab) (l : Strin
     evals := evals + (xs.filter (·.2)).size
     let mut best : Option Candidate := none
     for (rs, (x, _)) in kids.zip xs do
-      let c := { rs, bits := rs.leagueBits l, score := x, origin := cur.origin }
+      let c := { rs, bits := rs.leagueBits l, diffs := x, origin := cur.origin }
       if best.all (c.better ·) then best := some c
     if let some b := best then
-      if b.better cur || ((b.score - cur.score).abs ≤ 1.0e-9 && b.bits ≤ cur.bits) then
-        if b.better cur then steps := steps.push (gen, b.score, b.bits)
+      if b.improves cur p.significance then
+        steps := steps.push (gen, b.score, b.bits)
         cur := b
+      -- the same decisions on every training deal (a rule that never fires) with no more bits
+      else if b.diffs == cur.diffs && b.bits ≤ cur.bits then cur := b
   -- drop what does not help: rules, parts of conditions and optional sections, as long as the
   -- score does not go down (every round the best such shrink, ties: fewer bits, then the first)
   for _ in [0:cur.rs.nodes + 1] do
@@ -341,7 +365,7 @@ def searchBudget (score : RuleSet → IO (Float × Bool)) (v : Vocab) (l : Strin
     evals := evals + (xs.filter (·.2)).size
     let mut best : Option Candidate := none
     for (rs, (x, _)) in smaller.zip xs do
-      let c := { rs, bits := rs.leagueBits l, score := x, origin := cur.origin }
+      let c := { rs, bits := rs.leagueBits l, diffs := x, origin := cur.origin }
       if c.score + 1.0e-9 ≥ cur.score && best.all (c.better ·) then best := some c
     let some b := best | break
     if b.better cur then steps := steps.push (p.generations + 1, b.score, b.bits)
@@ -391,7 +415,7 @@ def searchLeague (memo : HouseMemo) (s : Settings) (l : String) (landmarks : Arr
   let teacherJson := Json.mkObj ((induced playFit).map ("play", ·) ++ (induced gameFit).map ("game", ·))
   let trainDeals := lookupD s.deals l 8
   let freshDeals := lookupD s.freshDeals l 24
-  let sc ← cachedScore fun rs => do return score (← matchOf memo s l rs trainDeals s.trainSeed)
+  let sc ← cachedScore fun rs => do return (← matchOf memo s l rs trainDeals s.trainSeed).diffs
   -- the rules of the induced rule lists, to insert whole
   let listsOf {α : Type} [Inhabited α] (x : Option (Problem α × Array Distill.Point)) : Array (RuleList α) :=
     match x with
@@ -409,7 +433,8 @@ def searchLeague (memo : HouseMemo) (s : Settings) (l : String) (landmarks : Arr
   for bits in budgets do
     let seeds := inducedSeeds teacher l bits ++ (marks.map fun (n, rs) => (n, rs)) ++
       (match prev with | some c => #[(c.origin, c.rs)] | none => #[])
-    let some r ← searchBudget sc vocab l bits seeds { generations := s.generations, children := s.children, seed := s.seed }
+    let some r ← searchBudget sc vocab l bits seeds
+        { generations := s.generations, children := s.children, seed := s.seed, significance := s.significance }
       | IO.eprintln s!"  {l} league, {bits} bits: no rule set fits"; continue
     IO.eprintln s!"  {l} league, {bits} bits: {r.best.bits} bits, {(Lean.toJson (round2 r.best.score)).compress} on the training deals \
       ({r.evaluations} matches, from {r.best.origin})"
@@ -434,7 +459,7 @@ def searchLeague (memo : HouseMemo) (s : Settings) (l : String) (landmarks : Arr
     write file text
     budgetsJson := budgetsJson.push ((out[i]!.setObjVal! "fresh" (meanErr fresh)).setObjVal! "file" (Json.str file)
       |>.setObjVal! "text" (Json.str text))
-  let trainOf (rs : RuleSet) : IO Float := do return (← sc rs).1
+  let trainOf (rs : RuleSet) : IO Float := do return ArenaReport.mean (← sc rs).1
   let mut marksJson : Array Json := #[]
   for k in [0:marks.size] do
     let (n, rs) := marks[k]!

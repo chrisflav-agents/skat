@@ -235,7 +235,8 @@ the seeds.</li>
 budget (rules added from the vocabulary or from the induced trees, removed, swapped; conditions
 replaced, extended, shortened, negated; actions and defaults replaced; constants changed by 1 or 2;
 optional sections added or dropped), each scored by a duplicate match against the house agent on
-training deals; the best is kept if it scores higher, or as high with no more bits. At the end,
+training deals; the best is kept if it is better by more than one standard error of the paired
+difference, deal by deal (the search should not chase the luck of a few deals). At the end,
 what does not lower the score is dropped.</li>
 <li><strong>Evaluation</strong>: every budget's rule set and the classic rule sets play the league on fresh
 deals, which play no part in the search; the line is their difference to the house agent per seat-game

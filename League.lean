@@ -74,6 +74,7 @@ structure Options where
   teacherDeals : Array (String × Nat) := #[]
   generations : Option Nat := none
   children : Option Nat := none
+  significance : Option Float := none
   out : Option String := none
   /-- `merge`: the results of `frontier` to put into the results. -/
   frontier : Option String := none
@@ -195,16 +196,18 @@ distill (also --leagues, --games, --seed, --parallel, --json, --markdown, the sa
 frontier (also --leagues, --games, --seed, --parallel, --json, --markdown, --max-leaves,
 --max-positions); runs no submission, only rule sets and the house agent:
   --deals N          training deals per game pattern (play) or in total (bidding, full) of the
-                     matches that score the search (default 12 per pattern, 24)
+                     matches that score the search (default 24 per pattern, 48)
   --deals-play N, --deals-bidding N, --deals-full N   the same for one league
   --fresh-deals-play N, --fresh-deals-bidding N, --fresh-deals-full N   deals of the final
-                     evaluation, of their own seeds (default 24 per pattern, 72)
+                     evaluation, of their own seeds (default 32 per pattern, 96)
   --teacher-deals-play N, --teacher-deals-bidding N   deals of the solver-labelled card play
                      (per pattern, default 16) and of the house agent's bidding (default 48)
   --budgets-play L, --budgets-bidding L, --budgets-full L   budgets in bits, comma separated
                      (default 8,16,...,1024 in the play and bidding leagues, 16,...,2048 in full)
   --generations N    generations of the search per budget (default 24)
   --children N       mutants per generation (default 4)
+  --significance X   a mutant replaces the current rule set if it is better by more than X
+                     standard errors of their paired difference on the training deals (default 1)
   --rules FILE       a landmark: a seed of every budget it fits and evaluated on the fresh
                      deals (repeatable; default the classics rules/minimal.skr, rules/trump-out.skr,
                      rules/classic.skr, rules/club-player.skr)
@@ -333,6 +336,7 @@ def parseOptions : List String → Options → Except String Options
       | "--out" => pure { o with out := some value }
       | "--generations" => do pure { o with generations := some (← num) }
       | "--children" => do pure { o with children := some (max 1 (← num)) }
+      | "--significance" => do pure { o with significance := some (← flt) }
       | "--budgets-play" | "--budgets-bidding" | "--budgets-full" =>
         let bs := (splitList value).filterMap (·.toNat?)
         if bs.isEmpty || bs.size != (splitList value).size then .error s!"{flag} expects numbers, comma separated"
@@ -1274,6 +1278,7 @@ def frontierCmd (o : Options) : IO UInt32 := do
                                  seed := o.cfg.seed, parallel := o.cfg.parallel
                                  generations := o.generations.getD base.generations
                                  children := o.children.getD base.children
+                                 significance := o.significance.getD base.significance
                                  maxPositions := o.maxPositions, fit := { maxLeaves := o.maxLeaves } }
   let files := if o.rulesFiles.isEmpty then classicRules else o.rulesFiles
   let landmarks ← files.mapM fun (f : String) => do

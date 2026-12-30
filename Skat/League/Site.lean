@@ -861,7 +861,9 @@ def searchedOf (run : Json) (l : String) : Array Searched :=
     let m ← num? (get b ["fresh", "mean"])
     let se := (num? (get b ["fresh", "stderr"])).getD 0.0
     return { budget := fmt (get b ["budget"]), bits, v := m, lo := m - 1.96 * se, hi := m + 1.96 * se }
-  pts.qsort fun a b => a.bits < b.bits
+  -- budgets whose search found the same rule set are one point
+  (pts.qsort fun a b => a.bits < b.bits).foldl (fun acc q =>
+    if acc.back?.any fun p => p.bits == q.bits && p.v == q.v then acc else acc.push q) #[]
 
 /-- The landmarks of the searched frontier of league `l` (the classic rule sets): labelled in the charts. -/
 def landmarksOf (run : Json) (l : String) : Array String :=
