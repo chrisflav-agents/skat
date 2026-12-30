@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import Skat.League.Manifest
+import Skat.League.Complexity
 
 /-!
 # The leaderboard website
@@ -120,6 +121,7 @@ def page (root title body : String) : String :=
 <a href=\"{root}leagues/play.html\">Play</a>
 <a href=\"{root}leagues/bidding.html\">Bidding</a>
 <a href=\"{root}leagues/full.html\">Full</a>
+<a href=\"{root}complexity.html\">Complexity</a>
 <a href=\"{root}runs.html\">Runs</a>
 <a href=\"{root}methods.html\">Methods</a>
 </nav></header>
@@ -168,6 +170,11 @@ svg .ci { stroke: var(--s1); stroke-width: 2; stroke-linecap: round; }
 svg .dot { fill: var(--s1); stroke: var(--bg); stroke-width: 2; }
 svg .ref .ci { stroke: var(--muted); } svg .ref .dot { fill: var(--muted); }
 svg .hit { fill: transparent; }
+svg .frontier { fill: none; stroke: var(--s1); stroke-width: 2; }
+svg .rules { fill: var(--s1); stroke: var(--bg); stroke-width: 2; }
+svg .engine { fill: var(--s2); stroke: var(--bg); stroke-width: 2; }
+svg .whisker { stroke-width: 2; stroke-linecap: round; opacity: .45; }
+.legend span.square::before { border-radius: 0; }
 td.forest { padding: 0 .6rem; }
 .chart { max-width: 100%; height: auto; }
 .legend { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin: .5rem 0; font-size: .9rem; }
@@ -743,6 +750,125 @@ def runsPage (runs : Array Run) : String :=
        numCell (get cfg ["positions"]), numCell (get cfg ["deals"]),
        cell (esc (str (get cfg ["sandbox", "runtime"])))]))
 
+/-! ## Complexity -/
+
+/-- The complexity block of a tournament league; computed for tournaments without one. -/
+def complexityOf (run lg : Json) : Json :=
+  match get lg ["complexity"] with
+  | .null => Complexity.json lg (submissionsOf run)
+  | c => c
+
+/-- The points of a complexity block that have a complexity. -/
+def complexPoints (cx : Json) : Array Json :=
+  (arr (get cx ["points"])).filter fun p => (num? (get p ["bits"])).isSome
+
+/--
+Description length against rating: rule sets (exact bits) as circles, other
+submissions (8 × gzip bytes) as squares, on a logarithmic axis of bits, with the
+95% interval of the rating; the Pareto frontier of the rule sets as a staircase,
+the house agent as the dashed zero line.
+-/
+def complexityChart (l : String) (cx : Json) : String := Id.run do
+  let ps := complexPoints cx
+  if ps.isEmpty then return "<p class=\"muted\">No participant with a complexity in this league.</p>\n"
+  let bitsOf (p : Json) : Float := (num? (get p ["bits"])).getD 1.0
+  let val (p : Json) (k : String) : Float := (num? (get p [k])).getD 0.0
+  let lx (b : Float) : Float := Float.log10 (max 1.0 b)
+  let x0 := (ps.foldl (fun m p => min m (lx (bitsOf p))) 1.0e9).floor
+  let x1 := max (x0 + 1.0) (ps.foldl (fun m p => max m (lx (bitsOf p))) 0.0).ceil
+  let lo := ps.foldl (fun m p => min m (val p "ci_low")) 0.0
+  let hi := ps.foldl (fun m p => max m (val p "ci_high")) 0.0
+  let pad := max 1.0 ((hi - lo) * 0.08)
+  let (lo, hi) := (lo - pad, hi + pad)
+  let (w, h, ml, mr, mt, mb) := (760.0, 340.0, 48.0, 120.0, 12.0, 34.0)
+  let x (b : Float) : Float := rnd (ml + (lx b - x0) / (x1 - x0) * (w - ml - mr))
+  let y (v : Float) : Float := rnd (mt + (hi - v) / (hi - lo) * (h - mt - mb))
+  let mut svg := s!"<svg class=\"chart\" viewBox=\"0 0 {w} {h}\" width=\"{w}\" height=\"{h}\" role=\"img\" " ++
+    s!"aria-label=\"Description length against rating in the {esc l} league\">"
+  for k in [0:5] do
+    let v := lo + (hi - lo) * k.toFloat / 4.0
+    svg := svg ++ s!"<line class=\"axis\" x1=\"{ml}\" x2=\"{w - mr}\" y1=\"{y v}\" y2=\"{y v}\" opacity=\".5\"/>" ++
+      s!"<text x=\"{ml - 6.0}\" y=\"{y v + 4.0}\" text-anchor=\"end\">{rnd v}</text>"
+  let decades := (x1 - x0).toUInt64.toNat
+  for k in [0:decades + 1] do
+    let b := Float.pow 10.0 (x0 + k.toFloat)
+    svg := svg ++ s!"<line class=\"axis\" x1=\"{x b}\" x2=\"{x b}\" y1=\"{mt}\" y2=\"{h - mb}\" opacity=\".5\"/>" ++
+      s!"<text x=\"{x b}\" y=\"{h - mb + 14.0}\" text-anchor=\"middle\">{(b.round.toUInt64.toNat)}</text>"
+  svg := svg ++ s!"<text x=\"{ml + (w - ml - mr) / 2.0}\" y=\"{h - 4.0}\" text-anchor=\"middle\">bits (logarithmic)</text>"
+  svg := svg ++ s!"<line class=\"zero\" x1=\"{ml}\" x2=\"{w - mr}\" y1=\"{y 0.0}\" y2=\"{y 0.0}\"/>" ++
+    s!"<text x=\"{w - mr + 6.0}\" y=\"{y 0.0 + 4.0}\">house agent</text>"
+  -- the frontier of the rule sets: the best rating with at most so many bits
+  let front := (ps.filter fun p => get p ["pareto_rules"] == .bool true).qsort fun a b => bitsOf a < bitsOf b
+  if !front.isEmpty then
+    let mut pts : Array String := #[]
+    for i in [0:front.size] do
+      let p := front[i]!
+      pts := pts.push s!"{x (bitsOf p)},{y (val p "rating")}"
+      let nextX := if h : i + 1 < front.size then x (bitsOf front[i + 1]) else w - mr
+      pts := pts.push s!"{nextX},{y (val p "rating")}"
+    svg := svg ++ s!"<polyline class=\"frontier\" points=\"{" ".intercalate pts.toList}\"/>"
+  for p in ps do
+    let isRules := get p ["kind"] == .str "rules"
+    let c := if isRules then "var(--s1)" else "var(--s2)"
+    let (px, py) := (x (bitsOf p), y (val p "rating"))
+    svg := svg ++ s!"<line class=\"whisker\" stroke=\"{c}\" x1=\"{px}\" x2=\"{px}\" y1=\"{y (val p "ci_low")}\" y2=\"{y (val p "ci_high")}\"/>"
+  for p in ps do
+    let isRules := get p ["kind"] == .str "rules"
+    let (px, py) := (x (bitsOf p), y (val p "rating"))
+    let metric := if isRules then s!"{fmt (get p ["bits"])} bits" else s!"~{fmt (get p ["bits"])} bits (8 × {fmt (get p ["gzip_bytes"])} gzip bytes)"
+    let tip := s!"{str (get p ["name"])}: {metric}, rating {fmt (get p ["rating"])} [{fmt (get p ["ci_low"])}, {fmt (get p ["ci_high"])}]"
+    let mark := if isRules then s!"<circle class=\"rules\" cx=\"{px}\" cy=\"{py}\" r=\"5\"/>"
+      else s!"<rect class=\"engine\" x=\"{px - 5.0}\" y=\"{py - 5.0}\" width=\"10\" height=\"10\"/>"
+    svg := svg ++ s!"<g><title>{esc tip}</title>{mark}<circle class=\"hit\" cx=\"{px}\" cy=\"{py}\" r=\"11\"/></g>"
+    -- direct labels: every point of a small chart, else the frontier
+    if ps.size ≤ 8 || get p ["pareto"] == .bool true then
+      svg := svg ++ s!"<text x=\"{px + 8.0}\" y=\"{py - 6.0}\">{esc (str (get p ["name"]))}</text>"
+  svg := svg ++ "</svg>"
+  let legend := "<span style=\"--c: var(--s1)\">rule set (exact bits)</span>" ++
+    "<span class=\"square\" style=\"--c: var(--s2)\">engine (8 × gzip bytes of its source)</span>" ++
+    "<span style=\"--c: var(--s1)\">Pareto frontier of the rule sets</span>"
+  return s!"<div class=\"legend\">{legend}</div>\n<div class=\"scroll\">{svg}</div>\n"
+
+/-- The chart's data: every participant with its complexity, rating and difference to the best engine. -/
+def complexityTable (root : String) (cx : Json) : String :=
+  let yes (j : Json) : String := cell (if j == .bool true then "yes" else "") (some (if j == .bool true then 1.0 else 0.0))
+  table ["Participant", "Kind", "Bits", "Rules", "gzip bytes", "Rating [95% interval]",
+      s!"Δ vs {fmt (get cx ["best_engine"])}", "Frontier (rule sets)", "Frontier (all)"]
+    ((arr (get cx ["points"])).map fun p =>
+      let bits := match num? (get p ["bits"]) with
+        | some b => cell ((if get p ["exact"] == .bool true then "" else "~") ++ esc (fmt (get p ["bits"]))) (some b)
+        | none => cell "–"
+      let vs := get p ["vs_best"]
+      [cell (participantHtml root (str (get p ["name"]))), cell (esc (str (get p ["kind"]))), bits,
+       numCell (get p ["rules"]), numCell (get p ["gzip_bytes"]), ratingCell p,
+       if vs == .null then cell "–" else diffCell vs,
+       yes (get p ["pareto_rules"]), yes (get p ["pareto"])])
+
+def complexityBlurb (root : String) : String :=
+  "<p class=\"muted\">Complexity against strength. A rule set's complexity is exact: the bits of its " ++
+  "code in the rule language (<a href=\"https://github.com/chrisflav/skat/blob/master/docs/rules.md\">rules</a>). " ++
+  "Other engines get a side figure that is not directly comparable: 8 × the gzip-compressed bytes of " ++
+  "their declared source files (marked ~). Rating: points per seat-game better than the house agent; " ++
+  "Δ: the mean difference to the best engine of the league (highest rating, rule sets aside) on the same " ++
+  "duplicate deals. A participant is on the frontier if no other has at most its bits and at least its " ++
+  s!"rating; see <a href=\"{root}methods.html#complexity\">Methods</a>.</p>\n"
+
+/-- One league's chart and table. -/
+def complexitySection (root : String) (run : Json) (l title : String) : String :=
+  let lg := tournamentLeague run l
+  if lg == .null then "" else
+  let cx := complexityOf run lg
+  if (complexPoints cx).isEmpty then "" else
+  s!"<section id=\"{l}\"><h2>{esc title}</h2>\n" ++ complexityChart l cx ++ complexityTable root cx ++ "</section>\n"
+
+def complexityPage (runs : Array Run) : String :=
+  match (runs.filter fun r => get r.json ["tournament"] != .null).back? with
+  | none => page "" "Complexity" "<p>No tournament yet.</p>\n"
+  | some r =>
+    let body := String.join ((leagueTitles.drop 1).map fun (l, t) => complexitySection "" r.json l t)
+    page "" "Complexity" (runSummary r.json r.file "" ++ complexityBlurb "" ++
+      (if body.isEmpty then "<p>No participant with a complexity yet.</p>\n" else body))
+
 /-- A league page: the latest tournament's ranking, ratings, by game type, head to head, history. -/
 def leaguePage (runs : Array Run) (l : String) : String :=
   let title := ((leagueTitles.lookup l).getD l)
@@ -759,6 +885,10 @@ def leaguePage (runs : Array Run) (l : String) : String :=
         "<h2 id=\"ranking\">Ranking</h2>\n" ++ rankingBlurb "../" lg ++ rankingTable "../" lg) ++
       "<h2 id=\"ratings\">Ratings</h2>\n" ++ tournamentBlurb "../" lg ++ ratingsTable "../" r.json lg ++
       byGameRatings "../" lg ++ headToHead "../" lg ++
+      (let cx := complexityOf r.json lg
+       if (complexPoints cx).isEmpty then "" else
+         "<h2 id=\"complexity\">Complexity</h2>\n" ++ complexityBlurb "../" ++ complexityChart l cx ++
+           complexityTable "../" cx) ++
       "<h2 id=\"history\">History</h2>\n" ++ historyChart runs l ++ historyTable "../" runs l ++
       matchSection "../" l "Against the house agent" r.json)
 
@@ -785,7 +915,8 @@ def generate (repoUrl : String) (runs : Array Run) (methods : String) : Array (S
     let n := str (get s ["name"])
     if validName n && !acc.contains n then acc.push n else acc) acc) #[]
   #[("index.html", indexPage repoUrl runs), ("runs.html", runsPage runs),
-    ("methods.html", methodsPage methods), ("style.css", css), ("sort.js", sortJs),
+    ("methods.html", methodsPage methods), ("complexity.html", complexityPage runs),
+    ("style.css", css), ("sort.js", sortJs),
     ("data/runs.json", (Json.arr (runs.map (Json.str ·.file))).compress ++ "\n")] ++
   #["play", "bidding", "full"].map (fun l => (s!"leagues/{l}.html", leaguePage runs l)) ++
   names.map fun n => (s!"submissions/{n}.html", submissionPage repoUrl runs n)
