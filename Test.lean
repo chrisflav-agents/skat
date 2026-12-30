@@ -1019,6 +1019,33 @@ def testSite : TestM Unit := do
   check "site: rule sets as circles, engines as squares" (has cx "<circle class=\"rules\"" && has cx "<rect class=\"engine\"")
   check "site: complexity escapes names" (!has cx "<script>alert" && has cx "&lt;script&gt;alert(2)")
   check "site: complexity on the league page" (has (rfile "leagues/play.html") "id=\"complexity\"")
+  -- the behavioural complexity of the same participants (`skat-league distill`), merged in
+  match Lean.Json.parse (← IO.FS.readFile "tests/site/distill/distill.json") with
+  | .error err => check "site: distill fixture" false err
+  | .ok distill =>
+    let some r0 := rruns.find? (fun r => Site.get r.json ["tournament"] != .null) | check "site: a tournament fixture" false
+    let subs := Site.arr (Site.get r0.json ["submissions"])
+    let leagues := match Site.get r0.json ["tournament", "leagues"] with
+      | .obj kvs => kvs.toList.map fun (l, lg) => (l, lg.setObjVal! "complexity" (Complexity.json l lg subs distill))
+      | _ => []
+    let json := (r0.json.setObjVal! "tournament" ((Site.get r0.json ["tournament"]).setObjVal! "leagues" (Lean.Json.mkObj leagues)))
+      |>.setObjVal! "distill" distill
+    let b := Complexity.behaviouralOf distill "rules-minimal" "play"
+    check "site: behavioural bits of a rule set" (Site.get b ["bits"] == Lean.toJson (7 : Nat) && Site.get b ["reached"] == .bool true
+      && Site.get b ["level"] == .str "90") b.compress
+    check "site: no behavioural bits of an engine not distilled" (Complexity.behaviouralOf distill "nobody" "play" == .null)
+    let dfiles := generate "https://github.com/chrisflav/skat" #[{ file := r0.file, json }] "<p>METHODS</p>"
+    let dfile (p : String) : String := ((dfiles.find? (·.1 == p)).map (·.2)).getD ""
+    let dcx := dfile "complexity.html"
+    check "site: behavioural points as diamonds" (has dcx "<path class=\"behavioural" && has dcx "engine, behavioural")
+    check "site: an engine that does not reach the level is hollow" (has dcx "class=\"behavioural open\"")
+    check "site: behavioural bits in the table" (has dcx "Behavioural bits (90%)" && has dcx "Distilled Δ/game")
+    check "site: agreement against size" (has dcx "Agreement against size" && has dcx "≤ 8 rules" && has dcx "No rules")
+    check "site: rule sets keep their exact marks only" (!has dcx "rules-minimal: 7 bits behavioural")
+    check "site: agreement against size on the league page" (has (dfile "leagues/bidding.html") "Agreement against size")
+    let sub := dfile "submissions/rules-classic.html"
+    check "site: the distilled rule sets on the submission page" (has sub "id=\"distilled\"" && has sub "<pre class=\"rules\">"
+      && has sub "; author: distilled from rules-classic")
   check "site: complexity in the navigation" (has (rfile "index.html") "complexity.html")
   check "site: the bits on the page of a rule set" (has (rfile "submissions/rules-classic.html") "18 rules, 151 nodes, 790 bits")
   -- the fixtures are older than the ranking: by rating, without a ranking section

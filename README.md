@@ -20,7 +20,7 @@ lake test         # skat-test
 | `skat-test` | the test suite: rules, scoring, the solver against brute force, sampling, games, the protocol |
 | `skat-bench` | solver benchmark; the checksum must not change when the solver is optimized |
 | `skat-eval` | replay and evaluation against ISS game records, export of training data (`scripts/train.py`) |
-| `skat-league` | the harness of the engine leaderboard: leagues, conformance, tournaments and their ratings; play against engines in the browser (`play`); check rule sets (`rules`) |
+| `skat-league` | the harness of the engine leaderboard: leagues, conformance, tournaments and their ratings; play against engines in the browser (`play`); check rule sets (`rules`); the behavioural complexity of engines (`distill`) |
 | `skat-site` | the leaderboard website, generated from the harness's results |
 | `reference-solver`, `skat-house` | the leaderboard entries of this repository (`examples/`) |
 
@@ -159,6 +159,16 @@ language and the code; [`rules/`](rules) has classic rules of thumb of 56 to 176
 .lake/build/bin/skat-league rules rules/*.skr          # check them, print rules and bits
 .lake/build/bin/skat-league run --rules rules/classic.skr --deals 20 --parallel 8
 .lake/build/bin/skat-league play --engine rules:rules/classic.skr
+```
+
+Any engine also gets a **behavioural complexity**: `skat-league distill` records its decisions
+against the house agent, imitates them by rule sets of growing size (decision trees over the
+vocabulary of the rule language) and reports the bits of the smallest one agreeing with the
+engine on 90% (and 95%) of the decisions of held-out deals, with the distilled rule set as a
+rule file and its own strength (see [docs/rules.md](docs/rules.md#behavioural-complexity-distilling-an-engine)):
+
+```sh
+.lake/build/bin/skat-league distill --path examples/random-python --skr distilled --parallel 8
 ```
 
 A rule set enters the leaderboard as a registry entry with `kind = "rules"` and the `path` of
@@ -342,7 +352,8 @@ deal, pair and game type; the workflow keeps the shards as artifacts for 90 days
   against a local HTTPS stand-in for GitHub (`tests/assets/test.sh`), the pull request comment (`tests/pr-comment`) and the container path of the harness against the mock
   `tests/mock-docker/docker`, and sessions of `skat-league play` with a scripted browser, in
   `lake test` and in `tests/play/test.sh`), conformance and a smoke run of the examples and of a rule set, a tournament with rule sets in
-  two shards and the site's complexity chart of it, a check that a tournament in three shards
+  two shards with their behavioural complexity (`skat-league distill`, whose rule sets must
+  parse) and the site's complexity chart of it, a check that a tournament in three shards
   merges to the same results as in one piece, and a job with real
   Docker that runs the examples, `tests/sandbox-probe` and `tests/memory-hog` in the sandbox.
 - **`leaderboard.yml`** (weekly, every push to `master` that changes more than documentation,
@@ -350,9 +361,12 @@ deal, pair and game type; the workflow keeps the shards as artifacts for 90 days
   submission code, fetches the last tournament from the site and plans the deals and shards
   (`skat-league plan`); one `league` job per shard (a matrix, at most 345 minutes each, below
   the 6 hours of GitHub Actions) runs every registry entry in the sandbox (`contents: read`, no
-  secrets) and uploads the raw results of its jobs; the `site` job, which runs no submission
-  code, merges the shards (`skat-league merge` fails if a job is missing), adds the results to
-  the history and builds the site
+  secrets) and uploads the raw results of its jobs; the `distill` job, next to them and in
+  the same sandbox, measures the behavioural complexity of every registry entry and the house
+  agent (`skat-league distill`; if it fails or runs out of its 300 minutes, the run's results
+  are published without it); the `site` job, which runs no submission
+  code, merges the shards (`skat-league merge` fails if a job is missing) with the behavioural
+  complexity (`--distill`), adds the results to the history and builds the site
   (`scripts/fetch_published_runs.sh`, tested by `tests/fetch-runs/test.sh`: a new history starts
   only when dispatched with `fresh-history`, or if the site answers 404 for `data/runs.json` and
   no Leaderboard run has succeeded before; every request carries the run id as a query, so the

@@ -177,6 +177,37 @@ per decision (a decision out of steps is made by the fixed last resort and count
 answer; a decision evaluates every node at most once, so a rule file within the bounds never runs
 out).</p>
 
+<h2 id="behavioural">Behavioural complexity</h2>
+<p>An engine is a black box, so its complexity is measured by imitation
+(<code>skat-league distill</code>,
+<a href="https://github.com/chrisflav/skat/blob/master/docs/rules.md#behavioural-complexity-distilling-an-engine">docs/rules.md</a>):
+how many bits does a rule set need to make the engine's decisions?</p>
+<ul>
+<li><strong>Decisions</strong>: per league the engine plays a duplicate match against the house
+agent on fixed deals (by default 8 per game type in the play league, 24 in the bidding and the
+full league), and every decision the league asks of it is recorded with what its seat could see:
+bids and holds and the declaration (the <code>game</code> rules), the hand game, the discard and
+every card. Every fourth deal is held out; at most 4000 decisions per section are kept.</li>
+<li><strong>Imitation</strong>: per section, decision trees of up to 32 leaves are grown greedily
+over a fixed list of conditions and actions of the rule language; every tree is a rule list
+(the rules of a node's yes side, with its test, before those of its no side; the last leaf the
+default), pruned of rules that do not help, with exact bits in the code of the rule language.</li>
+<li><strong>Agreement</strong>: the share of the held-out decisions where the rule list, run by the
+referee's interpreter, decides as the engine did (for the game rules the lower of bids and
+declarations).</li>
+<li><strong>Behavioural bits</strong> at level q: per section the rule list with the fewest bits
+whose agreement is at least q, charged as the league charges a rule set. The level is
+<strong>90%</strong> (95% is also reported); "&gt;" marks an engine that does not reach it within
+the size cap (then its best imitation counts).</li>
+<li><strong>Distilled Δ</strong>: the rule set of the 90% level, played in the same league on the
+same deals, against the engine's own difference to the house agent there: how much of its
+strength the imitation keeps. The distilled rule sets are on the submission pages; they are rule
+files that can be played.</li>
+</ul>
+<p>The behavioural bits are in the same code as the exact bits of rule sets, but measure what an
+engine does on the positions it meets, within the vocabulary, not its program: they are marked as
+such (diamonds in the charts) and never on the frontier of the rule sets.</p>
+
 <h2 id="fairness">Fair play and how it is enforced</h2>
 <p>Every submission is built into a container image and every process of it runs in a container
 of its own (<code>--sandbox docker</code>):</p>

@@ -210,8 +210,107 @@ concatenated in path order and compressed by `gzip -9 -n`. For engines that are 
 the site plots 8 × these bytes as their complexity, marked as such and the same in every
 league: it measures the program text, an upper bound of a description of another kind, and is
 not comparable with the exact bits of a rule set. An engine that declares no code files has no
-such figure (the gzip header of nothing is not a size of a program). A behavioural measure for
-any engine is future work.
+such figure (the gzip header of nothing is not a size of a program). The behavioural
+complexity (below) is a measure for any engine in the code of the rule language.
+
+### Behavioural complexity: distilling an engine
+
+An engine is a black box speaking the protocol, so its complexity cannot be read off its code.
+`skat-league distill` measures it by imitation instead (`Skat/League/Distill.lean`,
+`Skat/RuleSet/Distill.lean`): how many bits does a rule set need to make the same decisions?
+
+1. **Decisions.** Per league, the engine plays a duplicate match against the house agent on
+   fixed deals (those of `skat-league run` for the seed: by default 8 deals per game type in
+   the play league, 24 in the bidding and the full league), and every decision the league asks
+   of it is recorded with what its seat could see, in the terms of the rule language: bids and
+   holds (`bid` the value asked about) and the declaration, which the `game` rules make; the
+   hand game (`hand`); the two cards put away (`discard`); every card played (`play`). Every
+   fourth deal (by its seed) is **held out**. At most 4000 decisions per section are kept (the
+   first, in the order of the deals, seats and decisions), so the order is the same however
+   many deals are played at a time.
+2. **Trees.** For every section, decision trees are grown best first on the decisions of the
+   other deals, up to 32 leaves: a leaf takes the action that agrees with the engine on most
+   of its decisions, and the split (a condition) that gains most agreement is made next; each
+   side of a split keeps at least 2 decisions. A leaf is scored as the rules decide: where its
+   action falls through, the decision is taken to go on to the default (and to the last
+   resort where that falls through too). Conditions and actions come from a fixed list of
+   expressions of the rule language (below), ties going to the first, cheapest in bits.
+3. **Rule lists.** A tree is a rule list of the language: for a node `t ? yes : no` the rules
+   of `yes`, each with `t` added to its condition, come before those of `no`, so every leaf is
+   one rule whose condition is the `and` of the tests answered yes on its path, and the last
+   leaf (every test answered no) is the default. Rules, and parts of conditions, that do not
+   change the agreement on the training deals are dropped. Its bits are those of the code
+   above (`Skat.RuleSet.bits`).
+4. **Agreement.** The share of the held-out decisions where the rule list, run by the
+   interpreter (falling through and last resort included), decides as the engine did: the same
+   bid or pass, the same game (its kind: suit, grand or null; announcements and ouvert do not
+   count, the language has none), hand game or not, the same two cards, the same card. For the
+   `game` rules it is the lower of the agreement on bids and holds and on declarations, so
+   that "always pass" does not reach a level by the many decisions of the auction alone. The
+   `hand` and `discard` rules may also be left out (0 bits, the last resort decides), which is
+   the first point of their curves.
+5. **Complexity at a level.** For agreement level `q`, the section's rule list is the one with
+   the fewest bits of the curve whose agreement is at least `q`; if none reaches it, the one
+   with the highest agreement, and the level counts as not reached (shown as "> bits"). The
+   engine's **behavioural complexity** in the league is the bits of the rule set made of these
+   sections, as `RuleSet.leagueBits` charges it (the play league the `play` rules; the bidding
+   league `game`, `hand` and `discard` with their 2 bits; the full league everything with its 4).
+   The levels are **90%** (the primary one: charts and tables) and 95%. Higher levels mostly
+   measure the tail of an engine's search, which a few dozen rules cannot follow; lower levels
+   are reached by "always the lowest card" and the like.
+6. **Strength kept.** The rule set of the primary level is played in the same league on the
+   same deals as the engine was: its difference to the house agent, next to the engine's, says
+   how much of the engine's strength the imitation keeps.
+
+Every distilled rule set is a rule file: `--skr DIR` writes them as
+`DIR/ENGINE-LEAGUE-qLEVEL.skr` (with the engine and the agreement in its header), and the results
+hold their text; `skat-league play --engine rules:FILE` plays one. Everything is
+deterministic given the seed (the engines are deterministic for their seeds, the fit has no
+randomness), and the runtime is bounded: the deals, at most 4000 decisions and 32 leaves per
+section. On the site the behavioural bits appear in the complexity charts as diamonds (hollow
+if the level is not reached), next to the exact bits of rule sets and the gzip figure, with the
+agreement of every section against the size of its rule list in a table.
+
+```sh
+.lake/build/bin/skat-league distill --path examples/random-python --rules rules/classic.skr \
+  --skr distilled --json distill.json --parallel 8
+.lake/build/bin/skat-league merge --shards shards --distill distill.json --json results.json
+```
+
+`distill` takes the registry (in the sandbox, as `tournament`), or `--path` and `--rules`, and
+the house agent (`--no-house` leaves it out); `--deals`, `--deals-play`, `--deals-bidding`,
+`--deals-full`, `--max-leaves`, `--max-positions` bound it, `--no-replay` does not play the
+distilled rule sets. `merge` and `tournament` take `--distill FILE` and put the behavioural
+bits into the `complexity` of every league (`behavioural` of a point) and the results of
+`distill` into `distill` of the results.
+
+The vocabulary of the imitation (`playConds`, `playActions`, `gameConds`, `handConds`,
+`discardConds`, `discardActions` in `Skat/RuleSet/Distill.lean`):
+
+| Section | Conditions | Actions |
+| --- | --- | --- |
+| `play` | every condition atom; `(any (and legal S))` for `S` among `trumps`, `beats`, `masters`, `lead`, `aces`, `tens`, `jacks`, `long-suit`, `declarer-void`, `partner-void`; trumps, aces and tens in the trick, masters in hand, trumps out, plain cards to play; counts of trumps in hand (1–5) and out (1–4), of cards that beat (2) and of masters (2, 3); `tricks` (2–8), points of the trick (4–20), `my-points` and `their-points` (31, 46, 61/60); `(= trick-pos 1)` | the cards of `legal` and of `legal` with `trumps`, `beats`, `masters`, `long-suit`, `aces`, `tens`, `declarer-void`, and without `trumps`, `beats`, `jacks`: each as itself (its lowest card), `highest`, `richest` and `poorest`; the shortest and the longest suit, the poorest card of the shortest plain suit, the highest of the longest |
+| `game` | `forehand`, the skat known (declaring after picking it up); counts in hand of jacks (1–4), trumps of the long suit (3–8), aces (1–4), tens (1–3), the long suit (3–6), masters (1–6), jacks and aces (2–5), sevens to nines (3–6); points in hand (20–60); `bid` (20–72) | every game action |
+| `hand` | `forehand`, the kind of game; counts of jacks, trumps, aces and masters; points in hand; `bid` | `hand`, `pickup` |
+| `discard` | the kind of game; tens and aces in hand, tens that are not masters; counts of trumps (4–7), aces (1–3) and plain cards (4) | the cards of `hand`, without `trumps`, without `trumps` and `aces`, without `masters`: each as itself, `highest`, `richest`, `poorest`; of the shortest plain suit (also its poorest), the richest of the shortest suit without trumps and aces, the highest of the shortest and of the longest suit |
+
+What the measure is, and is not:
+
+* It is **behavioural**: the description length of an imitation of what the engine does on
+  the positions it meets against the house agent, within this vocabulary, not a property of
+  its program. An engine whose decisions the vocabulary cannot express gets large bits or
+  does not reach the level within 32 rules per section; that is a statement about the engine
+  *and* the vocabulary. The figure is in the same code as the exact bits of rule sets, but it
+  is not exact: the trees are grown greedily and may miss a shorter rule list.
+* For a rule set whose rules the vocabulary can express, distilling gives about its own bits
+  (the tests distil engines with known rule sets and get their `play` and `game` rules back
+  with their bits); a rule set with rules the vocabulary lacks, or with rules that rarely
+  fire, can come out smaller: the rules that do not matter on these positions are not
+  charged.
+* The `hand` and `discard` rules are fitted on the engine's own choices: they see the game the
+  engine declared, while a distilled rule set, when played, sees the game its own `game` rules
+  choose. A distilled rule set that plays worse than the engine shows what the imitation
+  misses.
 
 ## Bounds
 

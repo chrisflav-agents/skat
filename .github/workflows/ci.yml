@@ -134,8 +134,10 @@ jobs:
           done
           python3 -I scripts/compare_results.py parallel-1.json parallel-3.json
 
-      # Rule sets in a tournament of two shards: the complexity of every league,
-      # and the site's chart of it.
+      # Rule sets in a tournament of two shards, and the behavioural complexity
+      # of its participants (skat-league distill): the complexity of every
+      # league, and the site's chart of it. The distilled rule sets are rule
+      # files that parse.
       - name: Tournament with rule sets
         run: |
           mkdir -p rshards
@@ -145,14 +147,22 @@ jobs:
               --path examples/random-python --rules rules/minimal.skr --rules rules/classic.skr \
               --shard "$k/2" --json "rshards/$k.json"
           done
-          .lake/build/bin/skat-league merge --shards rshards --json rules.json --markdown rules.md
+          .lake/build/bin/skat-league distill --no-build --quiet --leagues play,bidding --games suit \
+            --deals-play 1 --deals-bidding 2 --max-leaves 8 --parallel 3 \
+            --path examples/random-python --rules rules/minimal.skr --rules rules/classic.skr \
+            --skr distilled --json distill.json --markdown distill.md
+          cat distill.md >> "$GITHUB_STEP_SUMMARY"
+          .lake/build/bin/skat-league rules distilled/*.skr
+          .lake/build/bin/skat-league merge --shards rshards --distill distill.json --json rules.json --markdown rules.md
           cat rules.md >> "$GITHUB_STEP_SUMMARY"
           jq -e '.tournament.leagues.play.complexity.points | length == 4' rules.json
           jq -e '[.tournament.leagues.bidding.complexity.points[] | select(.kind == "rules" and .exact)] | length == 2' rules.json
+          jq -e '[.tournament.leagues.play.complexity.points[] | select(.behavioural.bits != null)] | length == 4' rules.json
           mkdir -p "$RUNNER_TEMP/rules-runs"
           cp rules.json "$RUNNER_TEMP/rules-runs/rules.json"
           .lake/build/bin/skat-site --runs "$RUNNER_TEMP/rules-runs" --out "$RUNNER_TEMP/rules-site"
           grep -q 'class="frontier"' "$RUNNER_TEMP/rules-site/complexity.html"
+          grep -q 'class="behavioural' "$RUNNER_TEMP/rules-site/complexity.html"
 
   # The sandbox with real Docker: the example submissions are built into images
   # and run in containers, the probe checks the isolation from inside, and a
