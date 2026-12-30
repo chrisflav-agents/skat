@@ -202,7 +202,7 @@ frontier (also --leagues, --games, --seed, --parallel, --json, --markdown, --max
   --teacher-deals-play N, --teacher-deals-bidding N   deals of the solver-labelled card play
                      (per pattern, default 16) and of the house agent's bidding (default 48)
   --budgets-play L, --budgets-bidding L, --budgets-full L   budgets in bits, comma separated
-                     (default 8,16,...,512 in the play and bidding leagues, 16,...,1024 in full)
+                     (default 8,16,...,1024 in the play and bidding leagues, 16,...,2048 in full)
   --generations N    generations of the search per budget (default 24)
   --children N       mutants per generation (default 4)
   --rules FILE       a landmark: a seed of every budget it fits and evaluated on the fresh

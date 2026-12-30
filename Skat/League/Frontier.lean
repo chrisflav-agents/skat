@@ -45,8 +45,8 @@ open Skat.RuleSet Skat.RuleSet.Distill Skat.RuleSet.Search
 
 /-- The budgets of bits per league. -/
 def defaultBudgets : Array (String × Array Nat) :=
-  #[("play", #[8, 16, 32, 64, 128, 256, 512]), ("bidding", #[8, 16, 32, 64, 128, 256, 512]),
-    ("full", #[16, 32, 64, 128, 256, 512, 1024])]
+  #[("play", #[8, 16, 32, 64, 128, 256, 512, 1024]), ("bidding", #[8, 16, 32, 64, 128, 256, 512, 1024]),
+    ("full", #[16, 32, 64, 128, 256, 512, 1024, 2048])]
 
 structure Settings where
   leagues : Array String := #["play", "bidding", "full"]
