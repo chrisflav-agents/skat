@@ -13,13 +13,15 @@ strength, with the Pareto frontier of "simplest rules for a given strength".
 
 The examples in [`rules/`](../rules) are classic rules of thumb of different sizes:
 
-| Rule set | Rules | Bits | What it does |
-| --- | --- | --- | --- |
-| [`minimal`](../rules/minimal.skr) | 3 | 56 | the long suit game with six trumps; the lowest legal card |
-| [`trump-out`](../rules/trump-out.skr) | 6 | 204 | the declarer draws trumps; take the trick if possible, else throw the poorest card |
-| [`classic`](../rules/classic.skr) | 18 | 790 | grand, long suit and null by counting; draw trumps, cash sure winners, lead the long suit, Schmieren, win cheaply last |
-| [`club-player`](../rules/club-player.skr) | 31 | 1767 | the classic rules with more care for null, hand games, void suits and the middle seat |
+| Rule set | Rules | Bits | Play | Bidding | What it does |
+| --- | --- | --- | --- | --- | --- |
+| [`minimal`](../rules/minimal.skr) | 3 | 56 | 7 | 45 | the long suit game with six trumps; the lowest legal card |
+| [`trump-out`](../rules/trump-out.skr) | 6 | 204 | 130 | 70 | the declarer draws trumps; take the trick if possible, else throw the poorest card |
+| [`classic`](../rules/classic.skr) | 18 | 790 | 315 | 471 | grand, long suit and null by counting; draw trumps, cash sure winners, lead the long suit, Schmieren, win cheaply last |
+| [`club-player`](../rules/club-player.skr) | 31 | 1767 | 838 | 925 | the classic rules with more care for null, hand games, void suits and the middle seat |
 
+Bits is the whole rule set (what the full league charges), Play and Bidding the bits the play
+and the bidding league charge (see [Complexity per league](#complexity-per-league)).
 `skat-league rules rules/*.skr` checks rule files and prints these numbers.
 
 ## The language
@@ -122,8 +124,27 @@ A rule whose action is not legal falls through to the next rule, the default inc
 
 If even the default falls through, a fixed last resort decides: the lowest legal card, the
 lowest card of the hand to put away, the suit game with the most trumps (ties: clubs, spades,
-hearts, diamonds) to declare, and passing in the auction. Rule sets never announce schneider,
-schwarz or ouvert.
+hearts, diamonds) to declare, and passing in the auction. The last resort also decides a
+decision that runs out of its step budget (see [Bounds](#bounds)).
+
+### What the language cannot express
+
+The vocabulary is small on purpose, and some of what a player knows is not in it:
+
+* **the auction**: a rule sees only `bid` (the value asked about, or the final bid) and
+  `forehand`, not who bid or passed at which value, nor the seat's position in the auction
+  beyond forehand. A defender cannot infer the declarer's hand from the bidding;
+* **ouvert** games and **announcements**: rule sets never declare an ouvert game (grand,
+  suit or null ouvert) nor announce schneider or schwarz; as a defender against an ouvert
+  game (such as one the play league sets up) they do not see the declarer's open cards
+  either: those stay in `out`, and `null-game` and the other conditions do not tell an
+  ouvert game from a plain one;
+* **history** beyond the sets above: which card a particular seat played in which trick is
+  not available, only `played`, the current `trick` and the void suits of the declarer and
+  the partner.
+
+Rule sets that need these play without them; an extension of the vocabulary changes the bits
+of every rule set (below).
 
 ## Complexity
 
@@ -150,20 +171,60 @@ names, spaces or comments:
 * a literal `n` is the Elias gamma code of `n + 1`: `2 ⌊log₂ (n + 1)⌋ + 1` bits.
 
 The code is a fair yardstick in the sense that every rule set has exactly one code word, every
-choice the grammar leaves open costs the same within its class, and nothing is free: the
-default of each list, the last resorts and the vocabulary itself are the same for everyone.
+choice the grammar leaves open costs the same within its class, and what is free is free for
+everyone: the vocabulary itself, the default of each list, the last resorts, falling through
+on an illegal action, and the check of a game action that its value reaches the bid (the
+referee computes the value of the game with the seat's cards, matadors included, so a rule
+need not). That check is a part of the fixed yardstick like the rest: it makes `game` rules
+short, the same for every rule set. `Skat.RuleSet.encode` writes the code word and
+`Skat.RuleSet.decode` reads it back; the tests check both on every example.
 `(play (default legal))` is 11 bits: 4 for the sections, 1 for the default, 6 for `legal`. The
 bits of the examples are pinned by the tests; a change of the vocabulary changes them all, so
 results of different versions of the language are not comparable.
+
+### Complexity per league
+
+A league asks a rule set only for some of its decisions, and charges only the bits of the
+sections it uses there (`Skat.RuleSet.leagueBits`, `complexity.league_bits` in the results):
+
+| League | Rule set decides | Bits charged |
+| --- | --- | --- |
+| `play` | the card play | the `play` section |
+| `bidding` | auction, hand game, skat and declaration | the `game`, `hand` and `discard` sections |
+| `full` | everything | the whole rule set, the four bits of which sections there are included |
+
+The house agent plays the rest, the same for everyone, so a rule set is not charged for rules
+it does not play.
 
 ### Side figure: compressed source
 
 Every submission, rule set or program, also gets the size of its code: the bytes of its
 declared source files (`code` in `skat-submission.toml`, the rule file for a rule set),
 concatenated in path order and compressed by `gzip -9 -n`. For engines that are not rule sets
-the site plots 8 × these bytes as their complexity, marked as such: it measures the program
-text, an upper bound of a description of another kind, and is not comparable with the exact
-bits of a rule set. A behavioural measure for any engine is future work.
+the site plots 8 × these bytes as their complexity, marked as such and the same in every
+league: it measures the program text, an upper bound of a description of another kind, and is
+not comparable with the exact bits of a rule set. An engine that declares no code files has no
+such figure (the gzip header of nothing is not a size of a program). A behavioural measure for
+any engine is future work.
+
+## Bounds
+
+Rule sets come from anyone's repository, and the referee parses and interprets them itself,
+without a sandbox. So it bounds both (`Skat.RuleSet.Limits`, `Skat.RuleSet.defaultSteps`):
+
+| Bound | Limit | Then |
+| --- | --- | --- |
+| size of the file | 64 KiB | refused, before the file is read |
+| nodes (words and lists) | 5000 | refused |
+| lists nested in lists | 24 deep | refused |
+| rules, defaults included | 256 | refused |
+| steps of one decision (one per node evaluated) | 2500 | the last resort decides; counted as an invalid answer of the league |
+
+A refused file gets a message naming the bound (and the place, for nodes and depth); a
+registry entry that is refused has an error in the results like a submission that does not
+build. The reader keeps one frame per open list, so no file makes it, or anything working on
+the syntax tree, recurse deeper than the bound. The examples are far inside every bound: the
+largest has 325 nodes.
 
 ## Rule sets in the leagues
 
@@ -172,7 +233,7 @@ with `kind = "rules"`: either a file of this repository
 
 ```toml
 [[submission]]
-name = "classic"
+name = "rules-classic"
 kind = "rules"
 path = "rules/classic.skr"
 ```
@@ -189,14 +250,22 @@ file = "rules/mine.skr"
 ```
 
 `--rules FILE` adds a rule file to `run`, `tournament` and `crossplay` instead of the registry
-(together with `--path`), `conformance --rules FILE` checks that it parses, and `play` takes
-`--engine rules:FILE`. Rule sets play the match leagues (`play`, `bidding`, `full`; not the open
+(together with `--path`), named `rules-` and the file's name without `.skr` as in the registry
+(`--rules rules/classic.skr` is `rules-classic`); `conformance --rules FILE` checks that it
+parses, and `play` takes `--engine rules:FILE`. Two participants of the same name are refused. Rule sets play the match leagues (`play`, `bidding`, `full`; not the open
 league) exactly like submissions: duplicate matches on the same deals, the house agent playing
 every phase the league does not ask of them. Their decisions are timed like answers; they
-cannot fail. In a tournament every league reports, next to the ratings, a `complexity` block:
-for every participant its bits (exact for rule sets, 8 × gzip bytes otherwise), its rating
-(points per seat-game better than the house agent), its mean difference to the **best engine**
-of the league (the highest rating among the participants that are not rule sets, the house
-agent included) on the same duplicate deals, and whether it is on the **Pareto frontier**: no
-other participant has at most its bits and at least its rating (`pareto` among all,
-`pareto_rules` among the rule sets).
+cannot fail, but a decision out of steps counts as invalid. In a tournament every league reports, next to the ratings, a `complexity` block:
+for every participant its bits (exact for rule sets: the bits of the league; 8 × gzip bytes
+otherwise), its rating (points per seat-game better than the house agent), its mean
+difference to the **best engine** of the league (the highest rating among the participants
+that are not rule sets, the house agent included) on the same duplicate deals, and for a rule
+set whether it is on the **Pareto frontier** of the rule sets (`pareto_rules`): no other rule
+set has at most its bits and at least its rating. There is no frontier across rule sets and
+programs: their figures measure different things. The site draws two charts per league, bits
+against the rating and bits against the difference to the best engine.
+
+Rule sets are participants of the tournament like any other: every pair with them is played,
+so they take their part of the time budget of the leaderboard (`skat-league plan` counts them
+among the entries, whose pairs grow with the square of their number), although they are not
+built and play no open league (the plan charges them no setup).

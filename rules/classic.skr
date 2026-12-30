@@ -13,7 +13,7 @@
   (when (>= (count (and hand trumps)) 8) hand)
   (default pickup))
 (discard
-  ; put away a ten that is alone in its suit, else the poorest plain card
+  ; put away the only card of a plain suit unless it is an ace, else the poorest plain card
   (when (= (count (shortest (minus hand trumps))) 1) (richest (minus (shortest (minus hand trumps)) aces)))
   (default (poorest (minus hand trumps))))
 (play

@@ -15,7 +15,8 @@
   (when (and grand-game (= (count (and hand jacks)) 4) (>= (count (and hand aces)) 3)) hand)
   (default pickup))
 (discard
-  ; never a trump; a lonely ten or king, then the poorest card of the shortest suit
+  ; never a trump: the only card of a plain suit unless it is an ace, the richer of two plain
+  ; cards of a suit (aces aside), else the poorest plain card
   (when (= (count (shortest (minus hand trumps))) 1) (richest (minus (shortest (minus hand trumps)) aces)))
   (when (= (count (shortest (minus hand (or trumps aces)))) 2) (richest (shortest (minus hand (or trumps aces)))))
   (default (poorest (minus hand trumps))))

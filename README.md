@@ -147,10 +147,12 @@ A **rule set** is an engine of another kind: ordered rules `condition → action
 choice, hand games, the discard and the card play, over a fixed vocabulary of what the seat can
 see, written in a small language and interpreted by the referee itself (no process, no
 container; an illegal action falls through to the next rule). Its **complexity** is exact: the
-length in bits of its code word in a prefix code of the syntax tree. The site plots complexity
-against rating per league with the Pareto frontier (other engines at 8 × the gzip bytes of their
-source, a side figure of another kind), and every tournament league reports each participant's
-difference to the best engine on the same deals. [docs/rules.md](docs/rules.md) defines the
+length in bits of its code word in a prefix code of the syntax tree, per league the sections it
+plays there. The site plots complexity against rating and against the difference to the best
+engine per league, with the Pareto frontier of the rule sets (other engines at 8 × the gzip
+bytes of their source, a side figure of another kind). Rule files come from anyone's
+repository, so the referee bounds their size, nodes, nesting and rules, and the steps of every
+decision. [docs/rules.md](docs/rules.md) defines the
 language and the code; [`rules/`](rules) has classic rules of thumb of 56 to 1767 bits:
 
 ```sh
@@ -160,7 +162,11 @@ language and the code; [`rules/`](rules) has classic rules of thumb of 56 to 176
 ```
 
 A rule set enters the leaderboard as a registry entry with `kind = "rules"` and the `path` of
-its file here, or `repo`, `rev` and the `file` in that repository.
+its file here, or `repo`, `rev` and the `file` in that repository; `--rules rules/classic.skr`
+names it `rules-classic`, like its registry entry. Rule sets are participants of the tournament
+like any other and take their part of its time budget: `skat-league plan` counts them among
+the entries (whose pairs grow with the square of their number) but charges them no build and
+no open league.
 
 ### Submitting
 
