@@ -16,10 +16,17 @@ name: Leaderboard
 #   output of the job; the site never waits on its success: if it fails, runs
 #   out of time or its file is missing, too large, altered or malformed, the
 #   site is built without it;
+# - frontier: only when dispatched with `frontier`; runs no submission code at
+#   all, only the house agent and the rule sets of this repository: searches
+#   the rule language for the strongest rule set within each budget of bits
+#   (skat-league frontier), uploaded as an artifact with its SHA-256 as an
+#   output of the job, like distill; the site never waits on its success;
 # - site: runs no submission code; merges the shards into the results with the
-#   ratings (skat-league merge), adds them to the history kept on the
-#   published site itself (data/runs.json, data/runs/*.json) and builds the
-#   site;
+#   ratings (skat-league merge) and the searched frontier (that of the frontier
+#   job if it ran and its file checks out, else rules/frontier/frontier.json of
+#   this commit; merge checks every rule set in it and leaves out what fails),
+#   adds them to the history kept on the published site itself (data/runs.json,
+#   data/runs/*.json) and builds the site;
 # - deploy: the only job with pages: write and id-token: write.
 
 on:
@@ -41,6 +48,14 @@ on:
         description: Start a new history instead of adding to the published one
         type: boolean
         default: false
+      frontier:
+        description: Search the frontier of the rule language again (hours; else the site uses rules/frontier)
+        type: boolean
+        default: false
+      frontier-generations:
+        description: Generations of the search per budget (skat-league frontier --generations)
+        type: number
+        default: 24
 
 permissions:
   contents: read
@@ -55,6 +70,8 @@ env:
   PARALLEL: 4
   # the largest results of the distill job the site takes
   DISTILL_MAX_BYTES: 33554432
+  # ... and of the frontier job (skat-league merge reads at most 4 MiB)
+  FRONTIER_MAX_BYTES: 4194304
 
 jobs:
   plan:
@@ -226,9 +243,62 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
+  frontier:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.frontier }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    outputs:
+      # the SHA-256 of frontier/frontier.json, empty if there is none to use
+      sha256: ${{ steps.hash.outputs.sha256 }}
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: leanprover/lean-action@24581d74d674803a25a81b10b059c5c0cdd344c6 # v1.6.2
+        with:
+          build-args: skat-league
+          test: false
+
+      # No submission runs here: the search plays rule sets (interpreted by the
+      # referee) against the house agent. The results are written after every
+      # budget, so a run cut short keeps those done; the rule sets go to the
+      # artifact, to be committed to rules/frontier by hand.
+      - name: Search the frontier
+        continue-on-error: true
+        timeout-minutes: 330
+        env:
+          GENERATIONS: ${{ inputs.frontier-generations }}
+        run: |
+          case "$GENERATIONS" in ''|*[!0-9]*) GENERATIONS=24 ;; esac
+          mkdir -p frontier
+          .lake/build/bin/skat-league frontier --commit "$GITHUB_SHA" --parallel "$PARALLEL" \
+            --generations "$GENERATIONS" --out frontier --markdown frontier/frontier.md > /dev/null
+          cat frontier/frontier.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Hash the results
+        id: hash
+        env:
+          MAX_BYTES: ${{ env.FRONTIER_MAX_BYTES }}
+        run: |
+          f=frontier/frontier.json
+          if [ ! -s "$f" ]; then echo "no results"; exit 0; fi
+          size=$(stat -c %s "$f")
+          if [ "$size" -gt "$MAX_BYTES" ]; then echo "results of $size bytes, more than $MAX_BYTES"; exit 0; fi
+          if ! jq -e '.kind == "frontier"' "$f" > /dev/null; then echo "malformed results"; exit 0; fi
+          echo "sha256=$(sha256sum "$f" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontier
+          path: frontier/
+          if-no-files-found: warn
+          retention-days: 90
+
   site:
-    needs: [league, distill]
-    # the shards must all succeed; the distill job may fail in any way
+    needs: [league, distill, frontier]
+    # the shards must all succeed; the distill and frontier jobs may fail in any way (or not run)
     if: ${{ !cancelled() && needs.league.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -259,6 +329,32 @@ jobs:
           name: distill
           path: ${{ runner.temp }}/distill
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ needs.frontier.result == 'success' }}
+        continue-on-error: true
+        with:
+          name: frontier
+          path: ${{ runner.temp }}/frontier
+
+      # The searched frontier: that of the frontier job if it reported a hash
+      # and its file matches it and is not too large, else the one of this
+      # commit. merge checks every rule set in it (parses, enters its league,
+      # has the bits it says within its budget) and leaves out what fails; a
+      # file it cannot read at all it leaves out with a warning.
+      - name: Choose the frontier
+        env:
+          SHA: ${{ needs.frontier.outputs.sha256 }}
+          MAX_BYTES: ${{ env.FRONTIER_MAX_BYTES }}
+        run: |
+          f="$RUNNER_TEMP/frontier/frontier.json"
+          use=rules/frontier/frontier.json
+          if [[ "$SHA" =~ ^[0-9a-f]{64}$ ]] && [ -f "$f" ] && [ "$(stat -c %s "$f")" -le "$MAX_BYTES" ] &&
+             echo "$SHA  $f" | sha256sum --check --status; then
+            use="$f"
+            echo "the frontier of this run's search" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "FRONTIER=$use" >> "$GITHUB_ENV"
+
       # The shards must belong to one tournament and cover all its jobs; the
       # ratings are fitted here. The behavioural complexity goes in if the
       # distill job reported a hash, the file matches it, is not too large and
@@ -272,8 +368,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/new"
           f="$RUNNER_TEMP/distill/distill.json"
           skip() { echo "no behavioural complexity in this run: $1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          frontier=()
+          if [ -f "$FRONTIER" ]; then frontier=(--frontier "$FRONTIER"); fi
           merge() {
-            .lake/build/bin/skat-league merge --shards "$RUNNER_TEMP/shards" "$@" \
+            .lake/build/bin/skat-league merge --shards "$RUNNER_TEMP/shards" "${frontier[@]}" "$@" \
               --json "$RUNNER_TEMP/new/$run.json" --markdown results.md > /dev/null
           }
           if ! [[ "$SHA" =~ ^[0-9a-f]{64}$ ]]; then

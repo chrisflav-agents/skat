@@ -164,6 +164,28 @@ jobs:
           grep -q 'class="frontier"' "$RUNNER_TEMP/rules-site/complexity.html"
           grep -q 'class="behavioural' "$RUNNER_TEMP/rules-site/complexity.html"
 
+      # The searched frontier: a tiny search whose rule sets parse and pass the
+      # check of merge, and the committed one (rules/frontier), which the
+      # leaderboard's site uses, passes it in full and is drawn.
+      - name: Searched frontier
+        run: |
+          .lake/build/bin/skat-league frontier --leagues play,bidding --games suit --deals 1 \
+            --fresh-deals-play 1 --fresh-deals-bidding 1 --teacher-deals-play 1 --teacher-deals-bidding 2 \
+            --budgets-play 8,32 --budgets-bidding 8,64 --generations 1 --children 2 --parallel 3 \
+            --out frontier-smoke --markdown frontier-smoke.md > /dev/null
+          cat frontier-smoke.md >> "$GITHUB_STEP_SUMMARY"
+          .lake/build/bin/skat-league rules frontier-smoke/*.skr rules/frontier/*.skr
+          for f in frontier-smoke/frontier.json rules/frontier/frontier.json; do
+            .lake/build/bin/skat-league merge --shards rshards --frontier "$f" --json with-frontier.json > /dev/null
+            # every rule set of the results passes the check
+            jq -e --slurpfile raw "$f" '[.frontier.leagues[].budgets[]] | length == ([$raw[0].leagues[].budgets[]] | length)' with-frontier.json
+          done
+          mkdir -p "$RUNNER_TEMP/frontier-runs"
+          cp with-frontier.json "$RUNNER_TEMP/frontier-runs/rules.json"
+          .lake/build/bin/skat-site --runs "$RUNNER_TEMP/frontier-runs" --out "$RUNNER_TEMP/frontier-site"
+          grep -q 'class="searched"' "$RUNNER_TEMP/frontier-site/complexity.html"
+          grep -q 'Searched frontier' "$RUNNER_TEMP/frontier-site/leagues/play.html"
+
   # The sandbox with real Docker: the example submissions are built into images
   # and run in containers, the probe checks the isolation from inside, and a
   # submission that allocates without bound is killed at the memory limit.
