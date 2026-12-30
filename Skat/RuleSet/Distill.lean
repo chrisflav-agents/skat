@@ -67,6 +67,17 @@ def andNot (a b : Rows) : Rows := Id.run do
 
 def count (r : Rows) : Nat := r.words.foldl (fun n w => n + popCount64 w) 0
 
+def or (a b : Rows) : Rows := Id.run do
+  let mut w := a.words
+  for i in [0:w.size] do w := w.set! i (w[i]! ||| b.words[i]!)
+  return ⟨w⟩
+
+/-- The rows of `a` and `c` but not `b`, counted. -/
+def countAndNotAnd (a b c : Rows) : Nat := Id.run do
+  let mut n := 0
+  for i in [0:a.words.size] do n := n + popCount64 (a.words[i]! &&& ~~~b.words[i]! &&& c.words[i]!)
+  return n
+
 /-- The rows of both, counted. -/
 def countAnd (a b : Rows) : Nat := Id.run do
   let mut n := 0
@@ -105,20 +116,26 @@ structure Problem (α : Type) where
   holds : Array Rows
   /-- Per action: the rows where it does not fall through. -/
   legal : Array Rows
-  /-- Per action: the training rows where it agrees with the engine. -/
+  /-- Per action: the training rows where it does not fall through and agrees with the engine. -/
   ok : Array Rows
+  /-- The training rows where the last resort agrees with the engine. -/
+  okLast : Rows
   /-- The training rows to learn from. -/
   learn : Rows
   samples : Nat
   /-- Which samples are of held-out deals. -/
   heldOut : Array Bool
+  /-- The kinds of decisions (the `game` rules: bids and holds, and declarations), and the kind
+  of every sample: every kind must reach an agreement level. -/
+  kinds : Array String := #["decision"]
+  kindOf : Array Nat := #[]
   /-- Does sample `i` agree, given the action decided on every row (`none`: the rules fell
   through, and the last resort decided)? -/
   agree : Array (Option Nat) → Nat → Bool
 
 instance {α : Type} [Inhabited α] : Inhabited (Problem α) :=
   ⟨{ rows := 0, conds := #[], actions := #[], actionBits := fun _ => 0, holds := #[], legal := #[],
-     ok := #[], learn := ⟨#[]⟩, samples := 0, heldOut := #[], agree := fun _ _ => false }⟩
+     ok := #[], okLast := ⟨#[]⟩, learn := ⟨#[]⟩, samples := 0, heldOut := #[], agree := fun _ _ => false }⟩
 
 /-- A rule list over the conditions and actions of a problem: rules (the conditions of a
 conjunction, the action) and the default. -/
@@ -139,19 +156,47 @@ def decisions {α : Type} (p : Problem α) (l : DList) : Array (Option Nat) := I
     left := left.andNot fire
   return out
 
-/-- Agreeing samples: on the training deals and on the held-out deals. -/
-def score {α : Type} (p : Problem α) (decided : Array (Option Nat)) : Nat × Nat := Id.run do
-  let mut tr := 0
-  let mut te := 0
-  for i in [0:p.samples] do
-    if p.agree decided i then
-      if p.heldOut[i]! then te := te + 1 else tr := tr + 1
-  return (tr, te)
+/-- Per kind of decision: samples, on the training deals and on the held-out deals. -/
+structure Counts where
+  train : Array Nat
+  test : Array Nat
+deriving Inhabited, BEq, Repr
 
-/-- The samples of the training and of the held-out deals. -/
-def sizes {α : Type} (p : Problem α) : Nat × Nat :=
-  let te := (p.heldOut.filter id).size
-  (p.samples - te, te)
+def Counts.total (c : Counts) : Nat := c.train.foldl (· + ·) 0
+
+private def countBy {α : Type} (p : Problem α) (f : Nat → Bool) : Counts := Id.run do
+  let mut tr := Array.replicate p.kinds.size 0
+  let mut te := Array.replicate p.kinds.size 0
+  for i in [0:p.samples] do
+    if f i then
+      let k := p.kindOf[i]?.getD 0
+      if p.heldOut[i]! then te := te.modify k (· + 1) else tr := tr.modify k (· + 1)
+  return { train := tr, test := te }
+
+/-- Agreeing samples per kind, on the training deals and on the held-out deals. -/
+def score {α : Type} (p : Problem α) (decided : Array (Option Nat)) : Counts :=
+  countBy p (p.agree decided)
+
+/-- The samples per kind, of the training and of the held-out deals. -/
+def sizes {α : Type} (p : Problem α) : Counts := countBy p fun _ => true
+
+/-- The share of agreeing samples of each kind: held out, or of the training deals for a kind
+without held-out samples (`none`: no samples of the kind). -/
+def shares {α : Type} (p : Problem α) (agreeing : Counts) : Array (Option Float) :=
+  let n := sizes p
+  (List.range p.kinds.size).toArray.map fun k =>
+    if n.test[k]! > 0 then some (agreeing.test[k]!.toFloat / n.test[k]!.toFloat)
+    else if n.train[k]! > 0 then some (agreeing.train[k]!.toFloat / n.train[k]!.toFloat)
+    else none
+
+/-- The agreement of a rule list: the lowest share of its kinds (1 without samples). -/
+def agreementOf {α : Type} (p : Problem α) (agreeing : Counts) : Float :=
+  (shares p agreeing).foldl (fun m x => match x with | some a => min m a | none => m) 1.0
+
+/-- The share of agreeing samples of the training deals (all kinds). -/
+def trainShareOf {α : Type} (p : Problem α) (agreeing : Counts) : Float :=
+  let n := (sizes p).total
+  if n == 0 then 1.0 else agreeing.total.toFloat / n.toFloat
 
 def condOf (cs : Array Cond) (ix : Array Nat) : Cond :=
   match ix.toList.map (cs[·]!) with
@@ -192,17 +237,41 @@ def treeList (nodes : Array Node) : DList := Id.run do
   | some (_, a) => return { rules := rules.pop, default := a }
   | none => return { default := 0 }
 
-/-- The action with the most agreeing rows of `rows`, and their number (ties: the first). -/
-def bestAction {α : Type} (p : Problem α) (rows : Rows) : Nat × Nat := Id.run do
+/-
+Leaves are scored as the rule list decides: an action agrees on a row where it
+does not fall through and agrees, and where it falls through, the rows go on to
+later rules. For a leaf, they are taken to reach the default (the last leaf),
+and where that falls through too, the last resort. So a rule like
+`(when last (richest (and legal beats)))` gains as a whole, although alone it
+cannot play a card on every row where it holds.
+-/
+
+/-- Per action: the training rows where it agrees as a default, falling through to the last
+resort. -/
+def fallbacks {α : Type} (p : Problem α) : Array Rows :=
+  (List.range p.actions.size).toArray.map fun a =>
+    p.ok[a]!.or ((p.learn.andNot p.legal[a]!).and p.okLast)
+
+/-- The training rows of `rows` where action `a` agrees, with default `d` (`fb`: `fallbacks`). -/
+def agreeingWith {α : Type} (p : Problem α) (fb : Array Rows) (rows : Rows) (a d : Nat) : Nat :=
+  if a == d then rows.countAnd fb[d]! else rows.countAnd p.ok[a]! + rows.countAndNotAnd p.legal[a]! fb[d]!
+
+/-- The action of a leaf with the most agreeing rows (ties: the first), with default `d`; for the
+default itself (`d = none`) the action that agrees most as a default. -/
+def bestAction {α : Type} (p : Problem α) (fb : Array Rows) (rows : Rows) (d : Option Nat) : Nat × Nat := Id.run do
   let mut best := (0, 0)
+  let mut first := true
   for a in [0:p.actions.size] do
-    let n := rows.countAnd p.ok[a]!
-    if n > best.2 then best := (a, n)
+    let n := agreeingWith p fb rows a (d.getD a)
+    if first || n > best.2 then best := (a, n)
+    first := false
   return best
 
 structure Leaf where
   node : Nat
   rows : Rows
+  /-- The last leaf: its action is the default. -/
+  isDefault : Bool
   action : Nat
   agreeing : Nat
   /-- The best split: condition, gain and the two leaves' actions. -/
@@ -210,23 +279,18 @@ structure Leaf where
 deriving Inhabited
 
 /-- The split of `rows` that gains most agreement, if one gains any; each side keeps at least
-`minRows` rows. -/
-def bestSplit {α : Type} (p : Problem α) (rows : Rows) (agreeing minRows : Nat) :
-    Option (Nat × Nat × (Nat × Nat) × (Nat × Nat)) := Id.run do
+`minRows` rows. For the default leaf the `no` side becomes the default. -/
+def bestSplit {α : Type} (p : Problem α) (fb : Array Rows) (rows : Rows) (isDefault : Bool) (d : Nat)
+    (agreeing minRows : Nat) : Option (Nat × Nat × (Nat × Nat) × (Nat × Nat)) := Id.run do
   let n := rows.count
-  let perAction := p.ok.map rows.countAnd
   let mut best : Option (Nat × Nat × (Nat × Nat) × (Nat × Nat)) := none
   for c in [0:p.conds.size] do
     let yes := rows.and p.holds[c]!
     let ny := yes.count
     if ny < minRows || n - ny < minRows then continue
-    let mut by_ := (0, 0)
-    let mut bn := (0, 0)
-    for a in [0:p.actions.size] do
-      let k := yes.countAnd p.ok[a]!
-      if k > by_.2 then by_ := (a, k)
-      let m := perAction[a]! - k
-      if m > bn.2 then bn := (a, m)
+    let no := rows.andNot p.holds[c]!
+    let bn := bestAction p fb no (if isDefault then none else some d)
+    let by_ := bestAction p fb yes (some (if isDefault then bn.1 else d))
     let gain := by_.2 + bn.2 - agreeing
     if by_.2 + bn.2 > agreeing && best.all (fun (_, g, _) => gain > g) then
       best := some (c, gain, by_, bn)
@@ -241,10 +305,14 @@ deriving Inhabited, Repr
 
 /-- The trees grown best first: with 1, 2, ... leaves, up to `maxLeaves` or until no split gains. -/
 def grow {α : Type} (p : Problem α) (cfg : Config) : Array (Array Node) := Id.run do
-  let (a, k) := bestAction p p.learn
-  let mut nodes : Array Node := #[.leaf a]
-  let mut leaves : Array Leaf := #[{ node := 0, rows := p.learn, action := a, agreeing := k
-                                     split := bestSplit p p.learn k cfg.minRows }]
+  let fb := fallbacks p
+  let leafOf (node : Nat) (rows : Rows) (isDefault : Bool) (d : Nat) (act : Nat × Nat) : Leaf :=
+    { node, rows, isDefault, action := act.1, agreeing := act.2
+      split := bestSplit p fb rows isDefault d act.2 cfg.minRows }
+  let root := bestAction p fb p.learn none
+  let mut d := root.1
+  let mut nodes : Array Node := #[.leaf root.1]
+  let mut leaves : Array Leaf := #[leafOf 0 p.learn true d root]
   let mut out := #[nodes]
   while out.size < cfg.maxLeaves do
     -- the leaf whose split gains most (ties: the first)
@@ -259,37 +327,47 @@ def grow {α : Type} (p : Problem α) (cfg : Config) : Array (Array Node) := Id.
     let noRows := lf.rows.andNot p.holds[c]!
     let (y, n) := (nodes.size, nodes.size + 1)
     nodes := (nodes.set! lf.node (.split c y n)).push (.leaf ay) |>.push (.leaf an)
-    leaves := (leaves.eraseIdx! i).push
-        { node := y, rows := yesRows, action := ay, agreeing := ky, split := bestSplit p yesRows ky cfg.minRows }
-      |>.push { node := n, rows := noRows, action := an, agreeing := kn, split := bestSplit p noRows kn cfg.minRows }
+    let d' := if lf.isDefault then an else d
+    let rest := leaves.eraseIdx! i
+    -- a new default: every other leaf now falls through to it
+    let rest := if d' == d then rest else rest.map fun l =>
+      leafOf l.node l.rows false d' (bestAction p fb l.rows (some d'))
+    leaves := rest.push (leafOf y yesRows false d' (ay, ky)) |>.push (leafOf n noRows lf.isDefault d' (an, kn))
+    d := d'
     out := out.push nodes
   return out
 
 /-- Drop rules, then conditions of rules, that do not lower the agreement on the training
-deals (one pass each, first to last). -/
+deals (first to last), as long as that drops anything (dropping a condition can make a later
+rule useless). -/
 def prune {α : Type} [Inhabited α] (p : Problem α) (l : DList) : DList := Id.run do
-  let train (l : DList) : Nat := (score p (decisions p l)).1
+  let train (l : DList) : Nat := (score p (decisions p l)).total
+  let size (l : DList) : Nat := l.rules.foldl (fun n (cs, _) => n + 1 + cs.size) 0
   let mut l := l
   let mut best := train l
-  let mut i := 0
-  while i < l.rules.size do
-    let cand := { l with rules := l.rules.eraseIdx! i }
-    let s := train cand
-    if s ≥ best then
-      l := cand
-      best := s
-    else i := i + 1
-  for r in [0:l.rules.size] do
-    let mut j := 0
-    while j < l.rules[r]!.1.size do
-      let (cs, a) := l.rules[r]!
-      if cs.size ≤ 1 then break
-      let cand := { l with rules := l.rules.set! r (cs.eraseIdx! j, a) }
+  -- every pass drops a rule or a condition, or is the last
+  for _ in [0:size l + 1] do
+    let before := size l
+    let mut i := 0
+    while i < l.rules.size do
+      let cand := { l with rules := l.rules.eraseIdx! i }
       let s := train cand
       if s ≥ best then
         l := cand
         best := s
-      else j := j + 1
+      else i := i + 1
+    for r in [0:l.rules.size] do
+      let mut j := 0
+      while j < l.rules[r]!.1.size do
+        let (cs, a) := l.rules[r]!
+        if cs.size ≤ 1 then break
+        let cand := { l with rules := l.rules.set! r (cs.eraseIdx! j, a) }
+        let s := train cand
+        if s ≥ best then
+          l := cand
+          best := s
+        else j := j + 1
+    if size l == before then break
   return l
 
 /-- A point of the curve of agreement against size. -/
@@ -299,20 +377,14 @@ structure Point where
   list : Option DList
   rules : Nat
   bits : Nat
-  /-- Agreeing samples on the training deals and on the held-out deals. -/
-  train : Nat
-  test : Nat
+  /-- Agreeing samples per kind, on the training deals and on the held-out deals. -/
+  agreeing : Counts
 deriving Inhabited
 
-/-- The share of agreeing samples, held out (or of all, without held-out deals). -/
-def Point.agreement {α : Type} (p : Problem α) (pt : Point) : Float :=
-  let (ntr, nte) := sizes p
-  if nte == 0 then (if ntr == 0 then 1.0 else pt.train.toFloat / ntr.toFloat)
-  else pt.test.toFloat / nte.toFloat
+/-- The agreement on the held-out deals: the lowest share of a kind of decision. -/
+def Point.agreement {α : Type} (p : Problem α) (pt : Point) : Float := agreementOf p pt.agreeing
 
-def Point.trainShare {α : Type} (p : Problem α) (pt : Point) : Float :=
-  let (ntr, _) := sizes p
-  if ntr == 0 then 1.0 else pt.train.toFloat / ntr.toFloat
+def Point.trainShare {α : Type} (p : Problem α) (pt : Point) : Float := trainShareOf p pt.agreeing
 
 /--
 The curve of a problem: a point for every tree grown, after translating and
@@ -322,13 +394,13 @@ pruning; with `optional` first a point for no rules of the section at all
 def curve {α : Type} [Inhabited α] (p : Problem α) (cfg : Config) (optional : Bool) : Array Point := Id.run do
   let mut out := #[]
   if optional then
-    let (tr, te) := score p (Array.replicate p.rows none)
-    out := out.push { leaves := 0, list := none, rules := 0, bits := 0, train := tr, test := te }
+    out := out.push { leaves := 0, list := none, rules := 0, bits := 0
+                      agreeing := score p (Array.replicate p.rows none) }
   for nodes in grow p cfg do
     let l := prune p (treeList nodes)
-    let (tr, te) := score p (decisions p l)
     let leaves := nodes.foldl (fun n x => match x with | .leaf _ => n + 1 | _ => n) 0
-    out := out.push { leaves, list := some l, rules := l.rules.size + 1, bits := l.bits p, train := tr, test := te }
+    out := out.push { leaves, list := some l, rules := l.rules.size + 1, bits := l.bits p
+                      agreeing := score p (decisions p l) }
   return out
 
 /-- The point of a curve that reaches agreement `q` with the fewest bits (ties: fewer leaves),
@@ -501,15 +573,19 @@ def gameProblem (samples : Array GameSample) : Problem GameAct :=
     let s := samples[i]!
     match legalOf[i]![a]! with
     | some (some c) => if s.auction then s.bids else c.kind == s.kind
-    -- passing, or falling through to (in the auction) passing at last
     | some none => !s.bids
-    | none => s.auction && !s.bids
+    | none => false
   { rows := n, conds := gameConds, actions := acts, actionBits := fun _ => gameBits
     holds := gameConds.map fun c => rowsOf n fun i => runCond ctxs[i]! c
     legal := (List.range acts.size).toArray.map fun a => rowsOf n fun i => legalOf[i]![a]!.isSome
     ok := (List.range acts.size).toArray.map fun a => rowsOf n fun i => !samples[i]!.heldOut && okOf i a
+    -- the last resort: passing in the auction, the suit game with most trumps when declaring
+    okLast := rowsOf n fun i =>
+      let s := samples[i]!
+      !s.heldOut && (if s.auction then !s.bids else (lastResortGame s.cards s.hand).kind == s.kind)
     learn := rowsOf n fun i => !samples[i]!.heldOut
     samples := n, heldOut := samples.map (·.heldOut)
+    kinds := #["bid", "declare"], kindOf := samples.map fun s => if s.auction then 0 else 1
     agree := fun d i =>
       let s := samples[i]!
       let chosen : Option Contract := (d[i]!).bind fun a => (legalOf[i]![a]!).getD none
@@ -524,6 +600,7 @@ def handProblem (samples : Array HandSample) : Problem HandAct :=
     holds := handConds.map fun c => rowsOf n fun i => runCond ctxs[i]! c
     legal := acts.map fun _ => rowsOf n fun _ => true
     ok := acts.map fun a => rowsOf n fun i => !samples[i]!.heldOut && (a == .hand) == samples[i]!.plays
+    okLast := rowsOf n fun i => !samples[i]!.heldOut && !samples[i]!.plays
     learn := rowsOf n fun i => !samples[i]!.heldOut
     samples := n, heldOut := samples.map (·.heldOut)
     agree := fun d i => ((d[i]!).map (acts[·]! == .hand)).getD false == samples[i]!.plays }
@@ -555,13 +632,13 @@ def discardProblem (samples : Array DiscardSample) : Problem SetE := Id.run do
     let (i, c) := rowInfo[r]!
     let s := samples[i]!
     !s.heldOut && (c.all s.away.contains)
-  let okAt (r a : Nat) : Bool :=
+  let okCard (r : Nat) (d : Card) : Bool :=
     let (i, c) := rowInfo[r]!
     let s := samples[i]!
-    match cards[r]![a]!, c with
-    | some d, none => s.away.contains d
-    | some d, some c => s.away.contains c && d != c && s.away.contains d
-    | none, _ => false
+    match c with
+    | none => s.away.contains d
+    | some c => s.away.contains c && d != c && s.away.contains d
+  let okAt (r a : Nat) : Bool := (cards[r]![a]!).any (okCard r)
   -- the row of a sample after putting away `c` first
   let secondRow (i : Nat) (c : Card) : Nat :=
     let s := samples[i]!
@@ -574,6 +651,7 @@ def discardProblem (samples : Array DiscardSample) : Problem SetE := Id.run do
            holds := discardConds.map fun c => rowsOf n fun r => runCond ctxs[r]! c
            legal := (List.range acts.size).toArray.map fun a => rowsOf n fun r => cards[r]![a]!.isSome
            ok := (List.range acts.size).toArray.map fun a => rowsOf n fun r => learnRow r && okAt r a
+           okLast := rowsOf n fun r => learnRow r && okCard r lowestOf[r]!
            learn := rowsOf n learnRow
            samples := samples.size, heldOut := samples.map (·.heldOut)
            agree := fun d i =>
@@ -591,6 +669,7 @@ def playProblem (samples : Array PlaySample) : Problem SetE :=
     legal := (List.range acts.size).toArray.map fun a => rowsOf n fun i => cards[i]![a]!.isSome
     ok := (List.range acts.size).toArray.map fun a =>
       rowsOf n fun i => !samples[i]!.heldOut && cards[i]![a]! == some samples[i]!.card
+    okLast := rowsOf n fun i => !samples[i]!.heldOut && lowestOf[i]! == samples[i]!.card
     learn := rowsOf n fun i => !samples[i]!.heldOut
     samples := n, heldOut := samples.map (·.heldOut)
     agree := fun d i =>

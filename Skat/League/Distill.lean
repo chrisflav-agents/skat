@@ -185,12 +185,19 @@ def Fit.rules {α : Type} [Inhabited α] (f : Fit α) (k : Nat) : Option (RuleLi
 def Fit.reached {α : Type} (f : Fit α) (k : Nat) : Bool := (f.chosen[k]!).any (·.2)
 
 def pointJson {α : Type} (p : Problem α) (pt : Distill.Point) : Json :=
-  Json.mkObj [("leaves", Lean.toJson pt.leaves), ("rules", Lean.toJson pt.rules), ("bits", Lean.toJson pt.bits),
-    ("train", Lean.toJson (round4 (pt.trainShare p))), ("test", Lean.toJson (round4 (pt.agreement p)))]
+  let byKind : List (String × Json) := if p.kinds.size ≤ 1 then [] else
+    [("by_kind", Json.mkObj ((p.kinds.zip (shares p pt.agreeing)).toList.map fun (k, x) =>
+      (k, match x with | some a => Lean.toJson (round4 a) | none => .null)))]
+  Json.mkObj ([("leaves", Lean.toJson pt.leaves), ("rules", Lean.toJson pt.rules), ("bits", Lean.toJson pt.bits),
+    ("train", Lean.toJson (round4 (pt.trainShare p))), ("test", Lean.toJson (round4 (pt.agreement p)))] ++ byKind)
 
 def Fit.json {α : Type} (f : Fit α) : Json :=
-  let (tr, te) := sizes f.problem
-  Json.mkObj [("samples", Json.mkObj [("train", Lean.toJson tr), ("test", Lean.toJson te)]),
+  let n := sizes f.problem
+  let samples := if f.problem.kinds.size ≤ 1 then
+      Json.mkObj [("train", Lean.toJson n.total), ("test", Lean.toJson (n.test.foldl (· + ·) 0))]
+    else Json.mkObj ((f.problem.kinds.zipIdx.toList.map fun (k, i) =>
+      (k, Json.mkObj [("train", Lean.toJson n.train[i]!), ("test", Lean.toJson n.test[i]!)])))
+  Json.mkObj [("samples", samples),
     ("curve", Json.arr (f.curve.map (pointJson f.problem))),
     ("levels", Json.mkObj ((levels.zip f.chosen).toList.map fun (q, c) => (levelKey q, match c with
       | some (pt, ok) => (pointJson f.problem pt).setObjVal! "reached" (Json.bool ok)
