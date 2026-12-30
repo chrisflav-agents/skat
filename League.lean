@@ -2,6 +2,7 @@ import Skat.League.Conformance
 import Skat.League.Tournament
 import Skat.League.CrossPlay
 import Skat.League.Play
+import Skat.League.Distill
 
 open Lean (Json)
 open Skat Skat.League Skat.Protocol
@@ -56,6 +57,15 @@ structure Options where
   canonical : Bool := false
   /-- Arguments that are not options (`rules FILE ...`). -/
   files : Array String := #[]
+  /-- `distill`: where to write the distilled rule sets, the bounds of the fit, whether to play
+  the distilled rule sets and the house agent. -/
+  skr : Option String := none
+  maxLeaves : Nat := 32
+  maxPositions : Nat := 4000
+  replay : Bool := true
+  house : Bool := true
+  /-- `merge`, `tournament`: the results of `distill` to put into the results. -/
+  distill : Option String := none
 deriving Inhabited
 
 /-- Are the submissions run in containers? -/
@@ -82,6 +92,9 @@ commands:
                 declarer and defender ratings by win/loss (with self-partner bonuses)
                 and by Seeger-Fabian points (prototype)
   play          play against two engines in the browser (see docs/play.md)
+  distill       the behavioural complexity of every engine (the registry, or --path / --rules,
+                and the house agent): the smallest rule set that imitates its decisions
+                (see docs/rules.md); writes the distilled rule sets with --skr DIR
   rules         check rule files (FILE ...) and print their complexity: rules, nodes,
                 bits of their code (all, and those of the play and the bidding league),
                 gzip-compressed bytes (see docs/rules.md); --canonical
@@ -155,6 +168,17 @@ crossplay (also --games, --seed, --parallel, --boot, --json, --markdown):
                      starts a fresh process (a container for registry entries) per seat
   --game-records     keep every game in the JSON results
 
+distill (also --leagues, --games, --seed, --parallel, --json, --markdown, the sandbox options):
+  --deals N          deals per game pattern (play) or in total (bidding, full) of the
+                     engine against the house agent (default 8 per pattern, 24)
+  --deals-play N, --deals-bidding N, --deals-full N   the same for one league
+  --max-leaves N     most rules per section of a distilled rule set (default 32)
+  --max-positions N  most decisions per section and league (default 4000)
+  --skr DIR          write the distilled rule sets to DIR/ENGINE-LEAGUE-qLEVEL.skr
+  --no-replay        do not play the distilled rule sets
+  --no-house         leave out the house agent
+  merge and tournament take --distill FILE: its results go into the complexity of the leagues
+
 play:
   --engine SPEC      an engine: a registry name, path:DIR, rules:FILE or builtin:house (repeatable, at most
                      two; --path DIR is path:DIR; missing engines are house agents)
@@ -192,6 +216,8 @@ def parseOptions : List String → Options → Except String Options
   | "--no-open" :: rest, o => parseOptions rest { o with noOpen := true }
   | "--game-records" :: rest, o => parseOptions rest { o with gameRecords := true }
   | "--canonical" :: rest, o => parseOptions rest { o with canonical := true }
+  | "--no-replay" :: rest, o => parseOptions rest { o with replay := false }
+  | "--no-house" :: rest, o => parseOptions rest { o with house := false }
   | flag :: value :: rest, o => do
     let num : Except String Nat := match value.toNat? with
       | some n => .ok n
@@ -263,6 +289,10 @@ def parseOptions : List String → Options → Except String Options
       | "--build-seconds" => do pure { o with planOpts.buildSeconds := ← flt }
       | "--open-seconds" => do pure { o with planOpts.openSeconds := ← flt }
       | "--max-shards" => do pure { o with planOpts.maxShards := max 1 (← num) }
+      | "--skr" => pure { o with skr := some value }
+      | "--max-leaves" => do pure { o with maxLeaves := max 1 (← num) }
+      | "--max-positions" => do pure { o with maxPositions := max 1 (← num) }
+      | "--distill" => pure { o with distill := some value }
       | _ => .error s!"unknown option {flag}"
     parseOptions rest o
   | [flag], _ => .error s!"unknown or incomplete option {flag}"
@@ -708,7 +738,12 @@ def tournamentMarkdown (res : Json) : String := Id.run do
   return out
 
 def mergeAndWrite (o : Options) (shards : Array Json) : IO UInt32 := do
-  let res ← match Tournament.merge shards o.gameRecords with
+  let distill ← match o.distill with
+    | some f => IO.ofExcept (Json.parse (← IO.FS.readFile f))
+    | none => pure .null
+  if distill != .null && Tournament.strOf (get distill ["kind"]) != "distill" then
+    throw (IO.userError "--distill expects the results of skat-league distill")
+  let res ← match Tournament.merge shards o.gameRecords distill with
     | .ok r => pure r
     | .error e => throw (IO.userError s!"merge: {e}")
   if let some f := o.json then IO.FS.writeFile f (res.pretty ++ "\n")
@@ -724,14 +759,12 @@ def mergeAndWrite (o : Options) (shards : Array Json) : IO UInt32 := do
   IO.println md
   return 0
 
-def tournamentCmd (o : Options) : IO UInt32 := do
-  let s ← settingsOf o
-  for l in s.leagues do
-    if !#["open", "play", "bidding", "full"].contains l then throw (IO.userError s!"unknown league {l}")
-  let (shard, shards) := o.shard.getD (0, 1)
-  let ts ← targets o
-  let graded ← gradedPositions o
-  -- every shard builds and starts every submission: the jobs depend on their handshakes
+/--
+Build and start every target that is not a rule set (its handshake), and load every rule set:
+the started submissions (or why not), the rule sets, and the results of rule sets that failed to load.
+-/
+def startAll (o : Options) (ts : Array Target) :
+    IO (Array (Target × Option Started × Option String) × Array LoadedRules × Array Json) := do
   let mut started : Array (Target × Option Started × Option String) := #[]
   let mut ruleSets : Array LoadedRules := #[]
   let mut ruleErrors : Array Json := #[]
@@ -756,6 +789,17 @@ def tournamentCmd (o : Options) : IO UInt32 := do
           let _ ← st.client.close
           started := started.push (t, some st, some e)
       catch e => started := started.push (t, none, some (toString e))
+  return (started, ruleSets, ruleErrors)
+
+def tournamentCmd (o : Options) : IO UInt32 := do
+  let s ← settingsOf o
+  for l in s.leagues do
+    if !#["open", "play", "bidding", "full"].contains l then throw (IO.userError s!"unknown league {l}")
+  let (shard, shards) := o.shard.getD (0, 1)
+  let ts ← targets o
+  let graded ← gradedPositions o
+  -- every shard builds and starts every submission: the jobs depend on their handshakes
+  let (started, ruleSets, ruleErrors) ← startAll o ts
   let mut entrants : Array Tournament.Entrant := #[]
   for (_, st, err) in started do
     let (some st, none) := (st, err) | continue
@@ -1034,6 +1078,94 @@ def crossplayCmd (o : Options) : IO UInt32 := do
     if let .str e := get res ["ratings", m, "error"] then IO.eprintln s!"crossplay: {m} model: {e}"
   return 0
 
+/-! ## Distillation -/
+
+/-- The results of `distill` as Markdown: per engine and league the bits at each level, the
+agreement of every section at the primary level and the differences to the house agent. -/
+def distillMarkdown (res : Json) : String := Id.run do
+  let primary := Distill.levelKey Distill.levels[0]!
+  let mut rows : Array (List String) := #[]
+  for e in Tournament.arrOf (get res ["engines"]) do
+    let name := fmt (get e ["name"])
+    if get e ["error"] != .null then
+      rows := rows.push [name, "–", s!"error: {fmt (get e ["error"])}", "", "", "", ""]
+      continue
+    let leagues := match get e ["leagues"] with | .obj kvs => kvs.toList | _ => []
+    for (l, lg) in leagues do
+      let bits := Distill.levels.toList.map fun q =>
+        let x := get lg ["levels", Distill.levelKey q]
+        (if get x ["reached"] == .bool true then "" else "> ") ++ fmt (get x ["bits"])
+      let secs := match get lg ["sections"] with | .obj kvs => kvs.toList | _ => []
+      let agree := ", ".intercalate (secs.map fun (k, sec) =>
+        let pt := get sec ["levels", primary]
+        s!"{k} {fmt (get pt ["test"])} ({fmt (get pt ["rules"])} rules)")
+      let d (j : Json) : String := if j == .null then "–" else s!"{fmt (get j ["mean"])} ± {fmt (get j ["stderr"])}"
+      rows := rows.push ([name, l] ++ bits ++ [agree, d (get lg ["engine", "diff"]), d (get lg ["levels", primary, "diff"])])
+  let header := ["Engine", "League"] ++ Distill.levels.toList.map (fun q => s!"Bits at {Distill.levelKey q}%") ++
+    [s!"Agreement at {primary}% (held out)", "Engine Δ/game", "Distilled Δ/game"]
+  return "## Behavioural complexity\n\n" ++ table header rows
+
+/-- `distill`: the behavioural complexity of the engines (`Skat.League.Distill`). -/
+def distillCmd (o : Options) : IO UInt32 := do
+  let leagues := o.cfg.leagues.filter (· != "open")
+  for l in leagues do
+    if !Tournament.matchLeagues.contains l then throw (IO.userError s!"unknown league {l}")
+  let base : Distill.Settings := {}
+  let deals := base.deals.map fun (l, n) =>
+    (l, ((o.leagueDeals.find? (·.1 == l)).map (·.2)).getD (if o.dealsSet then o.cfg.deals else n))
+  let s : Distill.Settings := { leagues, games := o.cfg.games, deals, seed := o.cfg.seed
+                                parallel := o.cfg.parallel, maxPositions := o.maxPositions
+                                fit := { maxLeaves := o.maxLeaves }, play := o.replay }
+  let ts ← targets o
+  let (started, ruleSets, ruleErrors) ← startAll o ts
+  -- the handshake's process is not needed: every seat of every game is a fresh one
+  for (_, st, _) in started do
+    if let some st := st then let _ ← st.client.close
+  let mut engines : Array (Distill.Engine × List (String × Json)) := #[]
+  if o.house then engines := engines.push (← Distill.houseEngine, [])
+  for (_, st, err) in started do
+    let (some st, none) := (st, err) | continue
+    let .ok hello := st.hello | continue
+    let name := Tournament.strOf (get (Json.mkObj st.base) ["name"])
+    let sub ← Submission.new st.cmd o.cfg.limits st.stats
+    engines := engines.push ({ name, kind := "program", hello, stats := st.stats, closeAll := sub.closeAll
+                               factory := fun tally b p seed => do
+                                 seatAgent sub hello tally seed (← AI.houseAgent seed) b p }, [])
+  for r in ruleSets do
+    let exact := Json.mkObj ((leagues.filter (capableOf r.hello)).toList.map fun l => (l, Lean.toJson (r.rules.leagueBits l)))
+    engines := engines.push ({ name := r.name, kind := "rules", hello := r.hello, stats := r.stats
+                               factory := fun tally b p => rulesFactory r.name r.rules r.stats tally b p },
+                             [("exact_bits", exact)])
+  checkNames ((engines.map (·.1.name)).filter (· != Tournament.houseName))
+  if let some d := o.skr then IO.FS.createDirAll d
+  let skr (name league level text : String) : IO Unit := do
+    if let some d := o.skr then
+      IO.FS.writeFile (System.FilePath.mk d / s!"{Distill.fileStem name}-{league}-q{level}.skr") text
+  let mut out : Array Json := #[]
+  for (e, extra) in engines do
+    IO.eprintln s!"== distilling {e.name}"
+    try
+      let j ← Distill.distill e s skr
+      out := out.push (Json.mkObj (match j with | .obj kvs => kvs.toList ++ extra | _ => extra))
+    catch err =>
+      IO.eprintln s!"  {e.name}: {err}"
+      out := out.push (Json.mkObj [("name", Json.str e.name), ("kind", Json.str e.kind), ("error", Json.str (toString err))])
+    finally e.closeAll
+  for (t, _, err) in started do
+    if let some e := err then
+      out := out.push (Json.mkObj [("name", Json.str (t.registryName.getD t.name)), ("kind", Json.str "program"),
+        ("error", Json.str e)])
+  for r in ruleErrors do
+    out := out.push (Json.mkObj [("name", get r ["name"]), ("kind", Json.str "rules"), ("error", get r ["error"])])
+  let res := Json.mkObj [("kind", Json.str "distill"), ("protocol", Lean.toJson Protocol.version),
+    ("lean", Json.str Lean.versionString), ("date", Json.str (← utcNow)), ("commit", Json.str (← commitOf o)),
+    ("config", (s.json.setObjVal! "sandbox" (sandboxJson o))), ("engines", Json.arr out)]
+  if let some f := o.json then IO.FS.writeFile f (res.pretty ++ "\n")
+  let md := distillMarkdown res ++ "\n"
+  if let some f := o.markdown then IO.FS.writeFile f md
+  IO.println md
+  return 0
+
 /-! ## Playing in the browser -/
 
 /--
@@ -1134,6 +1266,7 @@ def main (args : List String) : IO UInt32 := do
   | "crossplay" => crossplayCmd o
   | "play" => playCmd o
   | "rules" => rulesCmd o
+  | "distill" => distillCmd o
   | "changed" =>
     let some base := o.base | throw (IO.userError "changed needs --base FILE")
     let read (f : String) : IO (Array Entry) := do

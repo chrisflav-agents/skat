@@ -399,6 +399,8 @@ def agent (name : String) (rs : RuleSet) (other : Agent) (steps : Nat := default
     (exhausted : String → IO Unit := fun _ => pure ()) : IO Agent := do
   let chosen ← IO.mkRef (none : Option Contract)
   let skatRef ← IO.mkRef (∅ : CardSet)
+  -- the ten cards dealt: the skat is what the twelve have more
+  let dealt ← IO.mkRef (∅ : CardSet)
   let fh (v : AuctionView) : Bool := v.seat == 0
   let report {α : Type} (ty : String) : α × Bool → IO α
     | (a, out) => do
@@ -417,7 +419,7 @@ def agent (name : String) (rs : RuleSet) (other : Agent) (steps : Nat := default
           let (h, out') := playsHand rs.hand c v.hand bid (fh v) steps
           report "hand_game" (h, out || out')
         discard := fun v twelve bid => do
-          let skat := twelve.diff v.hand
+          let skat := twelve.diff (← dealt.get)
           let (c, out) := declareGame g twelve bid false (fh v) skat steps
           chosen.set (some c)
           skatRef.set skat
@@ -433,7 +435,7 @@ def agent (name : String) (rs : RuleSet) (other : Agent) (steps : Nat := default
     | none => other.play
     | some l => fun v => report "play" (playCard l v steps)
   return { name
-           newDeal := fun s h => do chosen.set none; skatRef.set ∅; other.newDeal s h
+           newDeal := fun s h => do chosen.set none; skatRef.set ∅; dealt.set h; other.newDeal s h
            bid := biddingAgent.bid, hold := biddingAgent.hold, playHand := biddingAgent.playHand
            discard := biddingAgent.discard, declare := biddingAgent.declare
            play

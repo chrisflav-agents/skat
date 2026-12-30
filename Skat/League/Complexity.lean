@@ -23,6 +23,12 @@ rule set is on the **Pareto frontier** (`pareto_rules`) if no other rule set
 has at most its bits and at least its rating, one of them strictly. There is no
 frontier across kinds: the bits of rule sets and the gzip figure of programs
 measure different things.
+
+With the results of `skat-league distill` every participant that was distilled
+also gets its **behavioural** complexity: the bits of the smallest rule set that
+imitates its decisions (`behaviouralOf`), in the same code as the exact bits
+but a measure of another kind (what the engine does, not what it is), never
+on the frontier of the rule sets.
 -/
 
 namespace Skat.League.Complexity
@@ -109,8 +115,30 @@ def bestEngine (ps : Array Point) : Option Point :=
     | some b => if p.rating > b.rating then some p else some b
     | none => some p) none
 
-/-- The complexity block of league `l` (results `lg`): the best engine and every point. -/
-def json (l : String) (lg : Json) (subs : Array Json) : Json := Id.run do
+/--
+The behavioural complexity of participant `name` in league `l` from the results
+of `skat-league distill` (`Skat.League.Distill`), at its primary level of
+agreement: the bits of the distilled rule set, whether it reaches the level, the
+lowest agreement of its sections on the held-out deals, and the differences to
+the house agent of the engine and of the distilled rule set on the same deals.
+-/
+def behaviouralOf (distill : Json) (name l : String) : Json := Id.run do
+  let some e := (arrOf (get distill ["engines"])).find? (fun e => strOf (get e ["name"]) == name) | return .null
+  let lg := get e ["leagues", l]
+  let primary := strOf (get distill ["config", "primary"])
+  let lv := get lg ["levels", primary]
+  if lv == .null then return .null
+  let secs : List Json := match get lg ["sections"] with | .obj kvs => kvs.toList.map (fun (_, v) => v) | _ => []
+  let agreement := secs.foldl (fun (m : Option Float) sec => match num? (get sec ["levels", primary, "test"]) with
+    | some a => some (match m with | some b => min a b | none => a)
+    | none => m) none
+  return Json.mkObj [("bits", get lv ["bits"]), ("level", Json.str primary), ("reached", get lv ["reached"]),
+    ("rules", get lv ["rules"]), ("agreement", match agreement with | some a => Lean.toJson a | none => .null),
+    ("engine_diff", get lg ["engine", "diff"]), ("distilled_diff", get lv ["diff"])]
+
+/-- The complexity block of league `l` (results `lg`): the best engine and every point; with
+the results of `distill`, every point's behavioural complexity (`behaviouralOf`). -/
+def json (l : String) (lg : Json) (subs : Array Json) (distill : Json := .null) : Json := Id.run do
   let ps := points l lg subs
   let rulesOnly := frontier (ps.map fun p => if p.kind == "rules" then p else { p with bits := none })
   let best := bestEngine ps
@@ -132,7 +160,7 @@ def json (l : String) (lg : Json) (subs : Array Json) : Json := Id.run do
       ("rules", (sub.map (get · ["complexity", "rules"])).getD .null),
       ("rating", Lean.toJson (round2 p.rating)), ("ci_low", Lean.toJson (round2 p.lo)),
       ("ci_high", Lean.toJson (round2 p.hi)), ("vs_best", vsBest),
-      ("pareto_rules", Json.bool rulesOnly[k]!)]
+      ("pareto_rules", Json.bool rulesOnly[k]!), ("behavioural", behaviouralOf distill p.name l)]
   return Json.mkObj [("best_engine", match best with | some b => Json.str b.name | none => .null),
     ("points", Json.arr rows)]
 
