@@ -1003,7 +1003,7 @@ def testSite : TestM Unit := do
   for e in ← rdir.readDir do
     match Lean.Json.parse (← IO.FS.readFile e.path) with
     | .ok j =>
-      let json := (Lean.Json.parse (j.compress.replace "\"minimal\"" s!"\"{evil}\"")).toOption.getD j
+      let json := (Lean.Json.parse (j.compress.replace "\"rules-minimal\"" s!"\"{evil}\"")).toOption.getD j
       rruns := rruns.push { file := e.fileName, json }
     | .error err => check s!"site fixture {e.fileName}" false err
   let rfiles := generate "https://github.com/chrisflav/skat" rruns "<p>METHODS</p>"
@@ -1011,11 +1011,15 @@ def testSite : TestM Unit := do
   let cx := rfile "complexity.html"
   check "site: complexity page" (has cx "class=\"frontier\"" && has cx "club-player" && has cx "~7264"
     && has cx "Frontier (rule sets)" && has cx "id=\"bidding\"" && has cx "id=\"full\"")
+  check "site: the bits of each league" (has (rfile "leagues/play.html") "rules-classic: 315 bits"
+    && has (rfile "leagues/bidding.html") "rules-classic: 471 bits" && has (rfile "leagues/full.html") "rules-classic: 790 bits")
+  check "site: a chart of the difference to the best engine" (has cx "Δ vs the best engine" && has cx "Description length against Δ vs best engine")
+  check "site: no frontier across kinds" (!has cx "Frontier (all)")
   check "site: rule sets as circles, engines as squares" (has cx "<circle class=\"rules\"" && has cx "<rect class=\"engine\"")
   check "site: complexity escapes names" (!has cx "<script>alert" && has cx "&lt;script&gt;alert(2)")
   check "site: complexity on the league page" (has (rfile "leagues/play.html") "id=\"complexity\"")
   check "site: complexity in the navigation" (has (rfile "index.html") "complexity.html")
-  check "site: the bits on the page of a rule set" (has (rfile "submissions/classic.html") "18 rules, 151 nodes, 790 bits")
+  check "site: the bits on the page of a rule set" (has (rfile "submissions/rules-classic.html") "18 rules, 151 nodes, 790 bits")
   -- the fixtures are older than the ranking: by rating, without a ranking section
   check "site: a tournament without a ranking" (!has tplay "id=\"ranking\"")
   let place (name : String) (rank : Nat) (score : Int) : Lean.Json := Lean.Json.mkObj [("name", Lean.Json.str name),
