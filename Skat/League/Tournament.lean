@@ -1,6 +1,7 @@
 import Skat.League.Run
 import Skat.League.Rating
 import Skat.League.Ranking
+import Skat.League.Complexity
 
 /-!
 # Tournaments
@@ -633,7 +634,8 @@ def merge (shards : Array Json) (records : Bool := false) : Except String Json :
        ("build_seconds", Lean.toJson (es.foldl (fun acc x => max acc (natOf (get x ["build_seconds"]))) 0)),
        ("leagues", Json.mkObj leagues)]))
   let leagues := (matchLeagues.filter s.leagues.contains).toList.map fun l =>
-    (l, leagueJson s l (participants l ok) outs)
+    let lg := leagueJson s l (participants l ok) outs
+    (l, lg.setObjVal! "complexity" (Complexity.json lg merged))
   let dates := (byIndex.map (fun x => strOf (get x ["date"]))).qsort (· < ·)
   let games ← if records then do
       let rows ← gameRecords expected outs
