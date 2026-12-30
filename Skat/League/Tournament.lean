@@ -556,9 +556,11 @@ def gameRecords (expected : Array Job) (outs : Array JobOut) : Except String (Ar
 /--
 Merge the outputs of the shards of one tournament (any order) into results in
 the shape of `skat-league run` plus `tournament`, with `records` also every
-game. Fails if the shards do not belong together or a job is missing.
+game, and with `distill` (results of `skat-league distill`) the behavioural complexity
+of the engines in the complexity of every league. Fails if the shards do not belong
+together or a job is missing.
 -/
-def merge (shards : Array Json) (records : Bool := false) : Except String Json := do
+def merge (shards : Array Json) (records : Bool := false) (distill : Json := .null) : Except String Json := do
   let some first := shards[0]? | throw "no shards"
   let n := natOf (get first ["shards"])
   let cfg := get first ["config"]
@@ -635,7 +637,7 @@ def merge (shards : Array Json) (records : Bool := false) : Except String Json :
        ("leagues", Json.mkObj leagues)]))
   let leagues := (matchLeagues.filter s.leagues.contains).toList.map fun l =>
     let lg := leagueJson s l (participants l ok) outs
-    (l, lg.setObjVal! "complexity" (Complexity.json l lg merged))
+    (l, lg.setObjVal! "complexity" (Complexity.json l lg merged distill))
   let dates := (byIndex.map (fun x => strOf (get x ["date"]))).qsort (· < ·)
   let games ← if records then do
       let rows ← gameRecords expected outs
@@ -650,7 +652,8 @@ def merge (shards : Array Json) (records : Bool := false) : Except String Json :
     ("submissions", Json.arr merged),
     ("tournament", Json.mkObj [("boot", Lean.toJson s.boot), ("leagues", Json.mkObj leagues),
       ("open_seconds", Lean.toJson (round2 ((outs.filter (·.job.league == "open")).foldl
-        (fun acc o => max acc o.seconds) 0.0)))])] ++ games)
+        (fun acc o => max acc o.seconds) 0.0)))])] ++ games ++
+    (if distill == .null then [] else [("distill", distill)]))
 
 /-! ## Planning -/
 

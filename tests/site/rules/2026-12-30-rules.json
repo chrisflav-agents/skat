@@ -930,7 +930,7 @@
        "exact": true,
        "ci_low": -41.56,
        "ci_high": -21.2,
-       "bits": 45},
+       "bits": 47},
       {"vs_best":
        {"stderr": 11.22, "mean": -9.89, "ci_low": -21.11, "ci_high": 1.33},
        "rules": 6,
@@ -942,7 +942,7 @@
        "exact": true,
        "ci_low": -31.33,
        "ci_high": -7.2,
-       "bits": 70},
+       "bits": 72},
       {"vs_best":
        {"stderr": 23.56, "mean": 27.56, "ci_low": 4, "ci_high": 51.11},
        "rules": 18,
@@ -954,7 +954,7 @@
        "exact": true,
        "ci_low": 4.53,
        "ci_high": 40.89,
-       "bits": 471},
+       "bits": 473},
       {"vs_best":
        {"stderr": 23.56, "mean": 27.56, "ci_low": 4, "ci_high": 51.11},
        "rules": 31,
@@ -966,7 +966,7 @@
        "exact": true,
        "ci_low": 4.53,
        "ci_high": 40.89,
-       "bits": 925}],
+       "bits": 927}],
      "best_engine": "house agent"},
     "by_game": {}}},
   "boot": 100},
@@ -1102,7 +1102,7 @@
    "complexity":
    {"rules": 3,
     "nodes": 12,
-    "league_bits": {"play": 7, "full": 56, "bidding": 45},
+    "league_bits": {"play": 7, "full": 56, "bidding": 47},
     "bits": 56},
    "code": {"lines": 8, "gzip_bytes": 184, "files": 1},
    "capabilities": ["bidding", "play"],
@@ -1198,7 +1198,7 @@
    "complexity":
    {"rules": 6,
     "nodes": 39,
-    "league_bits": {"play": 130, "full": 204, "bidding": 70},
+    "league_bits": {"play": 130, "full": 204, "bidding": 72},
     "bits": 204},
    "code": {"lines": 14, "gzip_bytes": 303, "files": 1},
    "capabilities": ["bidding", "play"],
@@ -1296,7 +1296,7 @@
    "complexity":
    {"rules": 18,
     "nodes": 151,
-    "league_bits": {"play": 315, "full": 790, "bidding": 471},
+    "league_bits": {"play": 315, "full": 790, "bidding": 473},
     "bits": 790},
    "code": {"lines": 35, "gzip_bytes": 660, "files": 1},
    "capabilities": ["bidding", "play"],
@@ -1394,7 +1394,7 @@
    "complexity":
    {"rules": 31,
     "nodes": 325,
-    "league_bits": {"play": 838, "full": 1767, "bidding": 925},
+    "league_bits": {"play": 838, "full": 1767, "bidding": 927},
     "bits": 1767},
    "code": {"lines": 51, "gzip_bytes": 946, "files": 1},
    "capabilities": ["bidding", "play"],

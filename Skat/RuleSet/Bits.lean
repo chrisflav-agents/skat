@@ -72,17 +72,20 @@ def RuleSet.bits (rs : RuleSet) : Nat :=
     + (rs.play.map (RuleList.bits SetE.bits)).getD 0
 
 /--
-The bits a league charges: what the rule set uses there. The play league asks
-only for the card play (the `play` rules), the bidding league only for the
-auction, the skat and the declaration (`game`, `hand` and `discard`), and the
-full league for everything, the bits of which sections are there included.
+The bits a league charges: what the rule set uses there, as a code of its own
+that can be read back. The play league asks only for the card play (the `play`
+rules, which a rule set of the league always has), the bidding league only for
+the auction, the skat and the declaration (the `game` rules, always there, and
+the optional `hand` and `discard` rules: one bit each for whether they are
+there), and the full league for everything, the bits of which sections are
+there included.
 -/
 def RuleSet.leagueBits (rs : RuleSet) (league : String) : Nat :=
   let play := (rs.play.map (RuleList.bits SetE.bits)).getD 0
   match league with
   | "play" => play
   | "bidding" =>
-    (rs.game.map (RuleList.bits fun _ => gameBits)).getD 0
+    2 + (rs.game.map (RuleList.bits fun _ => gameBits)).getD 0
       + (rs.hand.map (RuleList.bits fun _ => handBits)).getD 0
       + (rs.discard.map (RuleList.bits SetE.bits)).getD 0
   | _ => rs.bits

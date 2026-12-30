@@ -16,8 +16,10 @@ Bounds of a rule file. Rule sets come from anyone's repository and the referee
 parses and interprets them itself, so a file that exceeds one of these is
 refused with a message saying which: its size in bytes, the nodes of its
 S-expressions (words and lists), how deep lists nest and the number of rules.
-The parser keeps one stack frame per open list, never more than `maxDepth`, and
-every function on the syntax tree recurses at most that deep.
+`readSexps` does not recurse: it keeps the open lists on a stack of its own and
+refuses the file as soon as that stack is deeper than `maxDepth`. The parser and
+every function on the syntax tree recurse once per nested list, so at most that
+deep.
 -/
 structure Limits where
   maxBytes : Nat := 65536
@@ -42,7 +44,8 @@ def Sexp.show : Sexp → String
 
 private def symChar (c : Char) : Bool := c.isAlphanum || "-+<>=".contains c
 
-/-- Split the text into S-expressions, within `lim` (bytes, nodes and depth). -/
+/-- Split the text into S-expressions, within `lim` (bytes, nodes and depth): a loop over the
+characters with a stack of the open lists, no recursion. -/
 def readSexps (text : String) (lim : Limits := {}) : Except String (List Sexp) := do
   if text.utf8ByteSize > lim.maxBytes then
     throw s!"the file has {text.utf8ByteSize} bytes, at most {lim.maxBytes} are allowed"
@@ -53,16 +56,16 @@ def readSexps (text : String) (lim : Limits := {}) : Except String (List Sexp) :
   let mut top : List Sexp := []
   let mut line := 1
   let mut col := 1
-  -- in a comment, or the word so far and where it starts
+  -- whether in a comment (up to the end of the line); the word so far and where it starts
   let mut comment := false
   let mut word : Option (String × Nat × Nat) := none
   let mut p := text.startPos
   while true do
     let c? : Option Char := if h : p ≠ text.endPos then some (p.get h) else none
     if h : p ≠ text.endPos then p := p.next h
-    -- the end of a word
+    -- a word ends at the first character that cannot be part of it, or at the end of the text
     if let some (w, l, k) := word then
-      if !(c?.any symChar) || comment then
+      if !(c?.any symChar) then
         let e := Sexp.sym w l k
         match stack with
         | [] => top := e :: top

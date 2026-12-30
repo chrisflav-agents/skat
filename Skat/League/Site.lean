@@ -173,8 +173,12 @@ svg .hit { fill: transparent; }
 svg .frontier { fill: none; stroke: var(--s1); stroke-width: 2; }
 svg .rules { fill: var(--s1); stroke: var(--bg); stroke-width: 2; }
 svg .engine { fill: var(--s2); stroke: var(--bg); stroke-width: 2; }
+svg .behavioural { fill: var(--s3); stroke: var(--bg); stroke-width: 2; }
+svg .behavioural.open { fill: var(--bg); stroke: var(--s3); }
 svg .whisker { stroke-width: 2; stroke-linecap: round; opacity: .45; }
 .legend span.square::before { border-radius: 0; }
+.legend span.diamond::before { border-radius: 0; transform: rotate(45deg) scale(.85); }
+pre.rules { background: var(--head); padding: .5rem .8rem; overflow-x: auto; font-size: .85rem; }
 td.forest { padding: 0 .6rem; }
 .chart { max-width: 100%; height: auto; }
 .legend { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin: .5rem 0; font-size: .9rem; }
@@ -283,6 +287,10 @@ def modelCell (s : Json) : String :=
   match num? (get s ["assets", "bytes"]) with
   | some b => if (assetFiles s).isEmpty then cell "–" (some 0) else cell (esc (sizeText b)) (some b)
   | none => cell "–" (some 0)
+
+/-- A difference to the house agent, mean ± s.e. -/
+def diffText (d : Json) : String :=
+  if d == .null then "–" else s!"{fmt (get d ["mean"])} ± {fmt (get d ["stderr"])}"
 
 /-- `mean ± stderr`, coloured by sign, sorting by the mean. -/
 def diffCell (d : Json) : String :=
@@ -670,6 +678,30 @@ def leagueCell (run s : Json) (l : String) : String :=
 def assetLink (url : String) : String :=
   if isReleaseUrl url then s!"<code>{link url url}</code>" else s!"<code>{esc url}</code>"
 
+/-- The rule sets distilled from submission `name` in the last run that distilled it: per league
+the bits at each level and the text of the rule set (`skat-league distill`). -/
+def distilledSection (runs : Array Run) (name : String) : String := Id.run do
+  let some (r, e) := (runs.filterMap fun r =>
+      ((arr (get r.json ["distill", "engines"])).find? fun e => str (get e ["name"]) == name).map (r, ·)).back?
+    | return ""
+  let mut out := "<h2 id=\"distilled\">Behavioural complexity</h2>\n" ++
+    s!"<p class=\"muted\">The smallest rule sets that imitate the decisions of {esc name} in each league " ++
+    s!"(run {link s!"../data/runs/{r.file}" (str (get r.json ["date"]))}; see " ++
+    "<a href=\"../methods.html#behavioural\">Methods</a>). They are rule files that can be played: " ++
+    "<code>skat-league play --engine rules:FILE</code>.</p>\n"
+  for (l, t) in leagueTitles.drop 1 do
+    let lg := get e ["leagues", l]
+    if lg == .null then continue
+    out := out ++ s!"<h3>{esc t}</h3>\n" ++ table ["Level", "Bits", "Rules", "Distilled Δ/game", "Engine Δ/game (same deals)"]
+      ((fields (get lg ["levels"])).toArray.map fun (q, x) =>
+        [cell s!"{esc q}%", cell ((if get x ["reached"] == .bool true then "" else "&gt; ") ++ esc (fmt (get x ["bits"])))
+           (num? (get x ["bits"])),
+         numCell (get x ["rules"]), cell (esc (diffText (get x ["diff"]))),
+         cell (esc (diffText (get lg ["engine", "diff"])))])
+    for (q, x) in fields (get lg ["levels"]) do
+      out := out ++ s!"<details><summary>The rule set at {esc q}%</summary>\n<pre class=\"rules\">{esc (str (get x ["text"]))}</pre></details>\n"
+  return out
+
 def submissionPage (repoUrl : String) (runs : Array Run) (name : String) : String := Id.run do
   let entries := runs.filterMap fun r =>
     ((submissionsOf r.json).find? fun s => str (get s ["name"]) == name).map (r, ·)
@@ -735,7 +767,7 @@ def submissionPage (repoUrl : String) (runs : Array Run) (name : String) : Strin
           byGame.toArray.map fun (g, x) => [cell (esc g), ratingCell x, numCell (get x ["stderr"]), numCell (get x ["deals"])]) ++
       s!"<p><a href=\"../leagues/{l}.html\">All ratings of the {esc t.toLower}</a></p>\n")
   return page "../" name (info ++ errHtml ++ s!"<h2>Latest results</h2>\n{runSummary last.json last.file "../"}" ++
-    rated ++ latest ++ "<h2>History</h2>\n" ++ history)
+    rated ++ latest ++ distilledSection runs name ++ "<h2>History</h2>\n" ++ history)
 
 /-! ## Runs and methods -/
 
@@ -759,9 +791,13 @@ def complexityOf (run lg : Json) (l : String) : Json :=
   | .null => Complexity.json l lg (submissionsOf run)
   | c => c
 
-/-- The points of a complexity block that have a complexity. -/
+/-- The behavioural bits of a point that is not a rule set (from `skat-league distill`). -/
+def behaviouralBits (p : Json) : Option Float :=
+  if get p ["kind"] == .str "rules" then none else num? (get p ["behavioural", "bits"])
+
+/-- The points of a complexity block that have a complexity: bits, or behavioural bits. -/
 def complexPoints (cx : Json) : Array Json :=
-  (arr (get cx ["points"])).filter fun p => (num? (get p ["bits"])).isSome
+  (arr (get cx ["points"])).filter fun p => (num? (get p ["bits"])).isSome || (behaviouralBits p).isSome
 
 /-- The value, interval and name of the zero line of a complexity chart. -/
 structure ComplexityAxis where
@@ -784,22 +820,45 @@ def vsBestAxis (cx : Json) : ComplexityAxis :=
       return (m, (num? (get p ["vs_best", "ci_low"])).getD m, (num? (get p ["vs_best", "ci_high"])).getD m)
     zero := str (get cx ["best_engine"]), what := "Δ vs best engine" }
 
+/-- A mark of a complexity chart: a participant at its bits of one kind (`exact` for a rule set,
+`gzip` or `behavioural` for other engines) and its value with the 95% interval. -/
+structure Mark where
+  p : Json
+  how : String
+  bits : Float
+  v : Float
+  lo : Float
+  hi : Float
+
+def marksOf (cx : Json) (ax : ComplexityAxis) : Array Mark :=
+  (complexPoints cx).flatMap fun p => match ax.value p with
+    | none => #[]
+    | some (v, lo, hi) =>
+      let own := match num? (get p ["bits"]) with
+        | some b => #[{ p, how := if get p ["kind"] == .str "rules" then "exact" else "gzip", bits := b, v, lo, hi }]
+        | none => #[]
+      let beh := match behaviouralBits p with
+        | some b => #[{ p, how := "behavioural", bits := b, v, lo, hi }]
+        | none => #[]
+      own ++ beh
+
 /--
 Description length against `ax` (the rating, or the difference to the best
 engine): rule sets (exact bits) as circles, other submissions (8 × gzip bytes)
-as squares, on a logarithmic axis of bits, with the 95% interval; the Pareto
-frontier of the rule sets as a staircase (the best value with at most so many
-bits), the zero line dashed.
+as squares and their behavioural bits (the distilled rule set, `skat-league
+distill`) as diamonds, hollow if the level of agreement is not reached; on a
+logarithmic axis of bits, with the 95% interval; the Pareto frontier of the
+rule sets as a staircase (the best value with at most so many bits), the zero
+line dashed.
 -/
 def complexityChart (l : String) (cx : Json) (ax : ComplexityAxis := ratingAxis) : String := Id.run do
-  let ps : Array (Json × Float × Float × Float) := (complexPoints cx).filterMap fun p => (ax.value p).map (p, ·)
-  if ps.isEmpty then return "<p class=\"muted\">No participant with a complexity in this league.</p>\n"
-  let bitsOf (p : Json) : Float := (num? (get p ["bits"])).getD 1.0
+  let ms := marksOf cx ax
+  if ms.isEmpty then return "<p class=\"muted\">No participant with a complexity in this league.</p>\n"
   let lx (b : Float) : Float := Float.log10 (max 1.0 b)
-  let x0 := (ps.foldl (fun m q => min m (lx (bitsOf q.1))) 1.0e9).floor
-  let x1 := max (x0 + 1.0) (ps.foldl (fun m q => max m (lx (bitsOf q.1))) 0.0).ceil
-  let lo := ps.foldl (fun m q => min m q.2.2.1) 0.0
-  let hi := ps.foldl (fun m q => max m q.2.2.2) 0.0
+  let x0 := (ms.foldl (fun m q => min m (lx q.bits)) 1.0e9).floor
+  let x1 := max (x0 + 1.0) (ms.foldl (fun m q => max m (lx q.bits)) 0.0).ceil
+  let lo := ms.foldl (fun m q => min m q.lo) 0.0
+  let hi := ms.foldl (fun m q => max m q.hi) 0.0
   let pad := max 1.0 ((hi - lo) * 0.08)
   let (lo, hi) := (lo - pad, hi + pad)
   let (w, h, ml, mr, mt, mb) := (760.0, 340.0, 48.0, 120.0, 12.0, 34.0)
@@ -820,11 +879,10 @@ def complexityChart (l : String) (cx : Json) (ax : ComplexityAxis := ratingAxis)
   svg := svg ++ s!"<line class=\"zero\" x1=\"{ml}\" x2=\"{w - mr}\" y1=\"{y 0.0}\" y2=\"{y 0.0}\"/>" ++
     s!"<text x=\"{w - mr + 6.0}\" y=\"{y 0.0 + 4.0}\">{esc ax.zero}</text>"
   -- the frontier of the rule sets: by bits, every one better than all with fewer bits
-  let byBits := (ps.filter fun q => get q.1 ["kind"] == .str "rules").qsort fun a b =>
-    bitsOf a.1 < bitsOf b.1 || (bitsOf a.1 == bitsOf b.1 && a.2.1 > b.2.1)
+  let byBits := (ms.filter (·.how == "exact")).qsort fun a b => a.bits < b.bits || (a.bits == b.bits && a.v > b.v)
   let mut front : Array (Float × Float) := #[]
-  for (p, v, _) in byBits do
-    if front.all (fun (_, u) => v > u) then front := front.push (bitsOf p, v)
+  for m in byBits do
+    if front.all (fun (_, u) => m.v > u) then front := front.push (m.bits, m.v)
   if !front.isEmpty then
     let mut pts : Array String := #[]
     for i in [0:front.size] do
@@ -833,24 +891,37 @@ def complexityChart (l : String) (cx : Json) (ax : ComplexityAxis := ratingAxis)
       let nextX := if h : i + 1 < front.size then x front[i + 1].1 else w - mr
       pts := pts.push s!"{nextX},{y v}"
     svg := svg ++ s!"<polyline class=\"frontier\" points=\"{" ".intercalate pts.toList}\"/>"
-  for (p, _, l, h) in ps do
-    let c := if get p ["kind"] == .str "rules" then "var(--s1)" else "var(--s2)"
-    let px := x (bitsOf p)
-    svg := svg ++ s!"<line class=\"whisker\" stroke=\"{c}\" x1=\"{px}\" x2=\"{px}\" y1=\"{y l}\" y2=\"{y h}\"/>"
-  for (p, v, l, h) in ps do
-    let isRules := get p ["kind"] == .str "rules"
-    let (px, py) := (x (bitsOf p), y v)
-    let metric := if isRules then s!"{fmt (get p ["bits"])} bits" else s!"~{fmt (get p ["bits"])} bits (8 × {fmt (get p ["gzip_bytes"])} gzip bytes)"
-    let tip := s!"{str (get p ["name"])}: {metric}, {ax.what} {rnd v} [{rnd l}, {rnd h}]"
-    let mark := if isRules then s!"<circle class=\"rules\" cx=\"{px}\" cy=\"{py}\" r=\"5\"/>"
-      else s!"<rect class=\"engine\" x=\"{px - 5.0}\" y=\"{py - 5.0}\" width=\"10\" height=\"10\"/>"
+  let color (m : Mark) : String := match m.how with
+    | "exact" => "var(--s1)" | "behavioural" => "var(--s3)" | _ => "var(--s2)"
+  for m in ms do
+    let px := x m.bits
+    svg := svg ++ s!"<line class=\"whisker\" stroke=\"{color m}\" x1=\"{px}\" x2=\"{px}\" y1=\"{y m.lo}\" y2=\"{y m.hi}\"/>"
+  for m in ms do
+    let (px, py) := (x m.bits, y m.v)
+    let p := m.p
+    let reached := get p ["behavioural", "reached"] == .bool true
+    let metric := match m.how with
+      | "exact" => s!"{fmt (get p ["bits"])} bits"
+      | "behavioural" =>
+        let lvl := str (get p ["behavioural", "level"])
+        (if reached then s!"{fmt (get p ["behavioural", "bits"])} bits behavioural ({lvl}% agreement)"
+         else s!"> {fmt (get p ["behavioural", "bits"])} bits behavioural ({lvl}% agreement not reached)")
+      | _ => s!"~{fmt (get p ["bits"])} bits (8 × {fmt (get p ["gzip_bytes"])} gzip bytes)"
+    let tip := s!"{str (get p ["name"])}: {metric}, {ax.what} {rnd m.v} [{rnd m.lo}, {rnd m.hi}]"
+    let mark := match m.how with
+      | "exact" => s!"<circle class=\"rules\" cx=\"{px}\" cy=\"{py}\" r=\"5\"/>"
+      | "behavioural" =>
+        s!"<path class=\"behavioural{if reached then "" else " open"}\" d=\"M{px} {py - 6.5}L{px + 6.5} {py}L{px} {py + 6.5}L{px - 6.5} {py}Z\"/>"
+      | _ => s!"<rect class=\"engine\" x=\"{px - 5.0}\" y=\"{py - 5.0}\" width=\"10\" height=\"10\"/>"
     svg := svg ++ s!"<g><title>{esc tip}</title>{mark}<circle class=\"hit\" cx=\"{px}\" cy=\"{py}\" r=\"11\"/></g>"
-    -- direct labels: every point of a small chart, else the frontier
-    if ps.size ≤ 8 || front.any (·.1 == bitsOf p && isRules) then
+    -- direct labels: every mark of a small chart, else the frontier
+    if ms.size ≤ 8 || (m.how == "exact" && front.any (·.1 == m.bits)) then
       svg := svg ++ s!"<text x=\"{px + 8.0}\" y=\"{py - 6.0}\">{esc (str (get p ["name"]))}</text>"
   svg := svg ++ "</svg>"
   let legend := "<span style=\"--c: var(--s1)\">rule set (exact bits)</span>" ++
     "<span class=\"square\" style=\"--c: var(--s2)\">engine (8 × gzip bytes of its source)</span>" ++
+    (if ms.any (·.how == "behavioural") then
+      "<span class=\"diamond\" style=\"--c: var(--s3)\">engine, behavioural (bits of its distilled rule set)</span>" else "") ++
     "<span style=\"--c: var(--s1)\">Pareto frontier of the rule sets</span>"
   return s!"<div class=\"legend\">{legend}</div>\n<div class=\"scroll\">{svg}</div>\n"
 
@@ -864,20 +935,100 @@ def complexityCharts (l : String) (cx : Json) : String :=
       "engine is the zero line.</p>\n" ++ complexityChart l cx vs
     else "")
 
-/-- The chart's data: every participant with its complexity, rating and difference to the best engine. -/
+/-- The behavioural bits of a point: `~bits`, or `> bits` if its level is not reached. -/
+def behaviouralCell (p : Json) : String :=
+  match num? (get p ["behavioural", "bits"]) with
+  | some b => cell ((if get p ["behavioural", "reached"] == .bool true then "~" else "&gt; ") ++
+      esc (fmt (get p ["behavioural", "bits"]))) (some b)
+  | none => cell "–"
+
+/-- A 95% interval of an agreement, ` [lo–hi%]` (empty if there is none). -/
+def ciText (ci : Json) : String :=
+  match (arr ci).map num? with
+  | #[some lo, some hi] => s!" [{rnd (100.0 * lo)}–{rnd (100.0 * hi)}%]"
+  | _ => ""
+
+/-- The chart's data: every participant with its complexity, rating and difference to the best
+engine; with `skat-league distill` also its behavioural bits, their agreement and the difference
+to the house agent of the distilled rule set (next to the engine's on the same deals). -/
 def complexityTable (root : String) (cx : Json) : String :=
   let yes (j : Json) : String := cell (if j == .bool true then "yes" else "") (some (if j == .bool true then 1.0 else 0.0))
-  table ["Participant", "Kind", "Bits", "Rules", "gzip bytes", "Rating [95% interval]",
-      s!"Δ vs {fmt (get cx ["best_engine"])}", "Frontier (rule sets)"]
-    ((arr (get cx ["points"])).map fun p =>
+  let pts := arr (get cx ["points"])
+  let distilled := pts.any (get · ["behavioural"] != .null)
+  let level := ((pts.find? (get · ["behavioural"] != .null)).map (str <| get · ["behavioural", "level"])).getD ""
+  table (["Participant", "Kind", "Bits", "Rules", "gzip bytes", "Rating [95% interval]",
+      s!"Δ vs {fmt (get cx ["best_engine"])}", "Frontier (rule sets)"] ++
+      (if distilled then [s!"Behavioural bits ({level}%)", "Agreement", "Distilled Δ/game", "Engine Δ/game (same deals)"] else []))
+    (pts.map fun p =>
       let bits := match num? (get p ["bits"]) with
         | some b => cell ((if get p ["exact"] == .bool true then "" else "~") ++ esc (fmt (get p ["bits"]))) (some b)
         | none => cell "–"
       let vs := get p ["vs_best"]
+      let b := get p ["behavioural"]
       [cell (participantHtml root (str (get p ["name"]))), cell (esc (str (get p ["kind"]))), bits,
        numCell (get p ["rules"]), numCell (get p ["gzip_bytes"]), ratingCell p,
        if vs == .null then cell "–" else diffCell vs,
-       yes (get p ["pareto_rules"])])
+       yes (get p ["pareto_rules"])] ++
+      (if !distilled then [] else if b == .null then [cell "–", cell "–", cell "–", cell "–"] else
+        [behaviouralCell p,
+         (match num? (get b ["agreement"]) with
+          | some a => cell (s!"{rnd (100.0 * a)}%" ++ ciText (get b ["agreement_ci"])) (some a)
+          | none => cell "–"),
+         cell (esc (diffText (get b ["distilled_diff"]))) (num? (get b ["distilled_diff", "mean"])),
+         cell (esc (diffText (get b ["engine_diff"]))) (num? (get b ["engine_diff", "mean"]))]))
+
+/-- The engines distilled in league `l` (`skat-league distill`, the results' `distill`). -/
+def distilledIn (run : Json) (l : String) : Array (Json × Json) :=
+  (arr (get run ["distill", "engines"])).filterMap fun e =>
+    let lg := get e ["leagues", l]
+    if lg == .null then none else some (e, lg)
+
+/--
+Agreement against size: for every distilled engine and section of the league,
+the agreement on the held-out deals of the trees with at most 1, 2, 4, ...
+leaves (rules), with their bits, and the bits at each level.
+-/
+def distillTable (root : String) (run : Json) (l : String) : String := Id.run do
+  let es := distilledIn run l
+  if es.isEmpty then return ""
+  let maxLeaves := (num? (get run ["distill", "config", "max_leaves"])).getD 32.0
+  let mut budgets : Array Nat := #[0, 1]
+  while (2 * budgets.back!).toFloat ≤ maxLeaves do budgets := budgets.push (2 * budgets.back!)
+  let levels := (arr (get run ["distill", "config", "levels"])).map str
+  let mut rows : Array (List String) := #[]
+  for (e, lg) in es do
+    for (k, sec) in fields (get lg ["sections"]) do
+      let curve := arr (get sec ["curve"])
+      let upTo (n : Nat) : String :=
+        match (curve.filter fun pt => (num? (get pt ["leaves"])).any (· ≤ n.toFloat)).back? with
+        | none => cell "–"
+        | some pt =>
+          let a := (num? (get pt ["test"])).getD 0.0
+          cell s!"{rnd (100.0 * a)}% · {esc (fmt (get pt ["bits"]))}" (some a)
+      let samples := get sec ["samples"]
+      let split (x : Json) : String := s!"{fmt (get x ["train"])} / {fmt (get x ["valid"])} / {fmt (get x ["test"])}"
+      let n := if get samples ["test"] != .null then split samples
+        else " · ".intercalate ((fields samples).map fun (kind, x) => s!"{kind} {split x}")
+      rows := rows.push ([cell (participantHtml root (str (get e ["name"]))), cell (esc k), textCell (esc n)] ++
+        budgets.toList.map upTo ++
+        levels.toList.map fun q =>
+          let pt := get sec ["levels", q]
+          if pt == .null then cell "–" else
+          let test := match num? (get pt ["test"]) with
+            | some a => s!" · {rnd (100.0 * a)}%" ++ ciText (get pt ["test_ci"])
+            | none => ""
+          cell ((if get pt ["reached"] == .bool true then "" else "&gt; ") ++ esc (fmt (get pt ["bits"])) ++ test)
+            (num? (get pt ["bits"])))
+  return "<h3>Agreement against size</h3>\n" ++
+    "<p class=\"muted\">The decisions of every engine, imitated by rule lists of the rule language with at most so " ++
+    "many rules (grown as decision trees): the share of the decisions of the test deals they agree on (for the game " ++
+    "rules, the lower of bids and declarations), and their bits. 0: no rules of the section, the fixed last resort " ++
+    "decides. The rule list of a level is the one with the fewest bits that reaches it on the validation deals; " ++
+    "its agreement on the test deals, which play no part in the choice, is given with a 95% interval. " ++
+    s!"The behavioural bits of the league add up the sections at each level; see <a href=\"{root}methods.html#behavioural\">Methods</a>.</p>\n" ++
+    table (["Engine", "Section", "Decisions (training / validation / test)"] ++
+      budgets.toList.map (fun n => if n == 0 then "No rules" else if n == 1 then "1 rule" else s!"≤ {n} rules") ++
+      levels.toList.map (fun q => s!"Bits at {q}% · test agreement")) rows
 
 def complexityBlurb (root : String) : String :=
   "<p class=\"muted\">Complexity against strength. A rule set's complexity is exact: the bits of the " ++
@@ -888,7 +1039,10 @@ def complexityBlurb (root : String) : String :=
   "files have none. Rating: points per seat-game better than the house agent; " ++
   "Δ: the mean difference to the best engine of the league (highest rating, rule sets aside) on the same " ++
   "duplicate deals. A rule set is on the frontier if no other rule set has at most its bits and at least its " ++
-  s!"rating; see <a href=\"{root}methods.html#complexity\">Methods</a>.</p>\n"
+  "rating. Behavioural bits (diamonds) are those of the smallest rule set that imitates an engine's decisions " ++
+  "(`skat-league distill`): in the same code as the bits of a rule set, but a measure of what the engine does on " ++
+  "the positions it meets, not of its code (marked ~, or &gt; if the level of agreement is not reached within the " ++
+  s!"size cap); see <a href=\"{root}methods.html#complexity\">Methods</a>.</p>\n"
 
 /-- One league's chart and table. -/
 def complexitySection (root : String) (run : Json) (l title : String) : String :=
@@ -896,7 +1050,8 @@ def complexitySection (root : String) (run : Json) (l title : String) : String :
   if lg == .null then "" else
   let cx := complexityOf run lg l
   if (complexPoints cx).isEmpty then "" else
-  s!"<section id=\"{l}\"><h2>{esc title}</h2>\n" ++ complexityCharts l cx ++ complexityTable root cx ++ "</section>\n"
+  s!"<section id=\"{l}\"><h2>{esc title}</h2>\n" ++ complexityCharts l cx ++ complexityTable root cx ++
+    distillTable root run l ++ "</section>\n"
 
 def complexityPage (runs : Array Run) : String :=
   match (runs.filter fun r => get r.json ["tournament"] != .null).back? with
@@ -925,7 +1080,7 @@ def leaguePage (runs : Array Run) (l : String) : String :=
       (let cx := complexityOf r.json lg l
        if (complexPoints cx).isEmpty then "" else
          "<h2 id=\"complexity\">Complexity</h2>\n" ++ complexityBlurb "../" ++ complexityCharts l cx ++
-           complexityTable "../" cx) ++
+           complexityTable "../" cx ++ distillTable "../" r.json l) ++
       "<h2 id=\"history\">History</h2>\n" ++ historyChart runs l ++ historyTable "../" runs l ++
       matchSection "../" l "Against the house agent" r.json)
 

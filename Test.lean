@@ -8,6 +8,7 @@ import Skat.League.CrossPlay
 import Skat.League.Assets
 import Skat.League.Sandbox
 import Skat.League.Play
+import Skat.League.Distill
 
 open Skat Skat.Solver
 
@@ -925,6 +926,16 @@ done"
   check "registry name: no check for --path" (checkRegistryName none m matches .ok _)
   sh s!"rm -rf {state.toString.quote} {echo.dir.toString.quote}"
 
+/-- Every number of `bits`, `test` and `rules` in `j` a string with markup. -/
+partial def forgeJson : Lean.Json → Lean.Json
+  | .obj kvs => Lean.Json.mkObj (kvs.toList.map fun (k, v) => (k, match k, v with
+      | "bits", .num _ => .str "<script>alert(4)</script>"
+      | "test", .num _ => .str "<b>x</b>"
+      | "rules", .num _ => .str "<i>8</i>"
+      | _, v => forgeJson v))
+  | .arr xs => .arr (xs.map forgeJson)
+  | j => j
+
 open Skat.League Site in
 def testSite : TestM Unit := do
   let dir : System.FilePath := "tests/site/runs"
@@ -1012,12 +1023,50 @@ def testSite : TestM Unit := do
   check "site: complexity page" (has cx "class=\"frontier\"" && has cx "club-player" && has cx "~7264"
     && has cx "Frontier (rule sets)" && has cx "id=\"bidding\"" && has cx "id=\"full\"")
   check "site: the bits of each league" (has (rfile "leagues/play.html") "rules-classic: 315 bits"
-    && has (rfile "leagues/bidding.html") "rules-classic: 471 bits" && has (rfile "leagues/full.html") "rules-classic: 790 bits")
+    && has (rfile "leagues/bidding.html") "rules-classic: 473 bits" && has (rfile "leagues/full.html") "rules-classic: 790 bits")
   check "site: a chart of the difference to the best engine" (has cx "Δ vs the best engine" && has cx "Description length against Δ vs best engine")
   check "site: no frontier across kinds" (!has cx "Frontier (all)")
   check "site: rule sets as circles, engines as squares" (has cx "<circle class=\"rules\"" && has cx "<rect class=\"engine\"")
   check "site: complexity escapes names" (!has cx "<script>alert" && has cx "&lt;script&gt;alert(2)")
   check "site: complexity on the league page" (has (rfile "leagues/play.html") "id=\"complexity\"")
+  -- the behavioural complexity of the same participants (`skat-league distill`), merged in
+  match Lean.Json.parse (← IO.FS.readFile "tests/site/distill/distill.json") with
+  | .error err => check "site: distill fixture" false err
+  | .ok distill =>
+    let some r0 := rruns.find? (fun r => Site.get r.json ["tournament"] != .null) | check "site: a tournament fixture" false
+    let subs := Site.arr (Site.get r0.json ["submissions"])
+    -- the tournament fixture with the behavioural complexity of `distill` merged in
+    let withDistill (distill : Lean.Json) : Lean.Json :=
+      let leagues := match Site.get r0.json ["tournament", "leagues"] with
+        | .obj kvs => kvs.toList.map fun (l, lg) => (l, lg.setObjVal! "complexity" (Complexity.json l lg subs distill))
+        | _ => []
+      (r0.json.setObjVal! "tournament" ((Site.get r0.json ["tournament"]).setObjVal! "leagues" (Lean.Json.mkObj leagues)))
+        |>.setObjVal! "distill" distill
+    let json := withDistill distill
+    let b := Complexity.behaviouralOf distill "rules-minimal" "play"
+    check "site: behavioural bits of a rule set" (Site.get b ["bits"] == Lean.toJson (7 : Nat) && Site.get b ["reached"] == .bool true
+      && Site.get b ["level"] == .str "90") b.compress
+    check "site: no behavioural bits of an engine not distilled" (Complexity.behaviouralOf distill "nobody" "play" == .null)
+    let dfiles := generate "https://github.com/chrisflav/skat" #[{ file := r0.file, json }] "<p>METHODS</p>"
+    let dfile (p : String) : String := ((dfiles.find? (·.1 == p)).map (·.2)).getD ""
+    let dcx := dfile "complexity.html"
+    check "site: behavioural points as diamonds" (has dcx "<path class=\"behavioural" && has dcx "engine, behavioural")
+    check "site: an engine that does not reach the level is hollow" (has dcx "class=\"behavioural open\"")
+    check "site: behavioural bits in the table" (has dcx "Behavioural bits (90%)" && has dcx "Distilled Δ/game")
+    check "site: agreement against size" (has dcx "Agreement against size" && has dcx "≤ 8 rules" && has dcx "No rules")
+    check "site: rule sets keep their exact marks only" (!has dcx "rules-minimal: 7 bits behavioural")
+    check "site: agreement against size on the league page" (has (dfile "leagues/bidding.html") "Agreement against size")
+    let sub := dfile "submissions/rules-classic.html"
+    check "site: the distilled rule sets on the submission page" (has sub "id=\"distilled\"" && has sub "<pre class=\"rules\">"
+      && has sub "; author: distilled from rules-classic")
+    -- every value of the distill results is escaped, strings where numbers belong too
+    match (Except.ok (forgeJson distill) : Except String Lean.Json) with
+    | .error err => check "site: a forged distill fixture" false err
+    | .ok forged =>
+      let ffiles := generate "https://github.com/chrisflav/skat" #[{ file := r0.file, json := withDistill forged }] "<p>METHODS</p>"
+      let fcx := ((ffiles.find? (·.1 == "complexity.html")).map (·.2)).getD ""
+      check "site: distill results are escaped" (has fcx "Agreement against size" && has fcx "&lt;script&gt;alert(4)"
+        && !(ffiles.any fun (_, t) => has t "<script>alert(4)" || has t "<b>x</b>" || has t "<i>8</i>"))
   check "site: complexity in the navigation" (has (rfile "index.html") "complexity.html")
   check "site: the bits on the page of a rule set" (has (rfile "submissions/rules-classic.html") "18 rules, 151 nodes, 790 bits")
   -- the fixtures are older than the ranking: by rating, without a ranking section
@@ -1837,7 +1886,7 @@ def testRuleSets : TestM Unit := do
     [("minimal", 3, 56), ("trump-out", 6, 204), ("classic", 18, 790), ("club-player", 31, 1767)]
   -- the sections each league charges: play the play rules, bidding game, hand and discard, full all
   let leagueBits : List (String × Nat × Nat × Nat) :=
-    [("minimal", (7, 45, 56)), ("trump-out", (130, 70, 204)), ("classic", (315, 471, 790)), ("club-player", (838, 925, 1767))]
+    [("minimal", (7, 47, 56)), ("trump-out", (130, 72, 204)), ("classic", (315, 473, 790)), ("club-player", (838, 927, 1767))]
   for (f, n, bits) in expected do
     let text ← IO.FS.readFile s!"rules/{f}.skr"
     match parse text with
@@ -1924,11 +1973,32 @@ def testRuleSets : TestM Unit := do
   check "rules: exhausted decisions are reported" ((← reports.get) > 0)
   -- in a league: as invalid answers
   let tallyX ← League.Tally.new
-  let fx := League.rulesFactory "x" (parse! ("(play (default (or " ++ String.join (List.replicate 3000 "legal ") ++ ")))"))
-    (← League.Stats.new) tallyX false true
+  -- (larger than any rule file may be: those never run out of steps)
+  let huge : RuleSet := { play := some { default := .union (List.replicate (defaultSteps + 1) (.atom .legal)) } }
+  let fx := League.rulesFactory "x" huge (← League.Stats.new) tallyX false true
   let houseX ← fx 1
   let _ ← houseX.play (ruleView 1 0 0 (.suit .clubs) "SA S10 H7 CJ" "S7")
   check "rules: out of steps in a league is an invalid answer" ((← tallyX.invalid.get).size == 1)
+  -- the largest rule file within the bounds decides within the budget
+  let wideOk := "(play (default (or " ++ String.join (List.replicate 4990 "legal ") ++ ")))"
+  match parse wideOk with
+  | .error e => check "rules: a file at the bound of nodes parses" false e
+  | .ok rs =>
+    let (_, outWide) := playCard rs.play.get! (ruleView 1 0 0 (.suit .clubs) "SA S10 H7 CJ" "S7")
+    check "rules: a file at the bound of nodes never runs out of steps" (!outWide)
+  -- a hand game decision out of steps in both its steps is one exhausted decision
+  let handReports ← IO.mkRef (0 : Nat)
+  let simpleH ← AI.simpleAgent "simple" .firstLegal 1
+  let aH ← agent "h" (parse! "(game (when forehand grand) (default grand)) (hand (when forehand hand) (default hand))")
+    simpleH 0 (fun _ => handReports.modify (· + 1))
+  let vH : AuctionView := { seat := 0, hand := cards! "CJ SJ HJ DJ CA C10 CK SA HA DA", history := #v[0, 0, 0] }
+  let _ ← aH.playHand vH 18
+  check "rules: a hand game decision out of steps counts once" ((← handReports.get) == 1) s!"{← handReports.get}"
+  let discardReports ← IO.mkRef (0 : Nat)
+  let aD ← agent "d" (parse! "(game (when forehand grand) (default grand)) (discard (when forehand hand) (default hand))")
+    simpleH 0 (fun _ => discardReports.modify (· + 1))
+  let _ ← aD.discard vH (vH.hand ∪ cards! "S7 H7") 18
+  check "rules: a discard out of steps counts once" ((← discardReports.get) == 1) s!"{← discardReports.get}"
   -- hidden information: a defender sees no skat, and its points are those of the tricks
   let t1 : Trick := { leader := seatOf 0, cards := #[card! "SA", card! "S10", card! "SK"] }
   let t2 : Trick := { leader := seatOf 1, cards := #[card! "HK", card! "H8", card! "H9"] }
@@ -2071,6 +2141,155 @@ def testRuleSets : TestM Unit := do
 
 end RuleSets
 
+section Distillation
+open Skat.RuleSet Skat.RuleSet.Distill
+
+/-- The decisions of rule set `rs` on `deals` duplicate deals against simple agents. -/
+def collectRules (rs : RuleSet) (deals seed : Nat) (bidding play : Bool) (parallel : Nat := 1) :
+    IO League.Distill.Log := do
+  let log ← League.Distill.Log.new
+  let mk : AgentFactory := fun s => do RuleSet.agent "x" rs (← AI.simpleAgent "simple" .firstLegal s)
+  let _ ← runArena (League.Distill.record log bidding play 4 mk) (fun s => AI.simpleAgent "simple" .firstLegal s)
+    deals seed parallel
+  return log
+
+/-- The agreeing samples of every point of a curve, by the interpreter. -/
+def interpreted {α β : Type} [Inhabited α] (p : Problem α) (pts : Array Distill.Point) (samples : Array β)
+    (agrees : β → Option (RuleList α) → Bool) : Array Nat :=
+  pts.map fun pt => (samples.filter fun x => agrees x (pt.list.map (·.toRules p))).size
+
+def testDistill : TestM Unit := do
+  -- sets of rows
+  let r := Rows.ofFn 130 (fun i => i % 3 == 0)
+  check "distill: rows" (r.count == 44 && r.get 129 && !r.get 128 && r.toArray.size == 44
+    && (r.and (Rows.ofFn 130 (· < 10))).toArray == #[0, 3, 6, 9]) s!"{r.count}"
+  check "distill: all rows" ((Rows.ofFn 200 fun _ => true).count == 200)
+  -- a tree as a rule list: the yes side first, the last leaf the default
+  let nodes : Array Node := #[.split 0 1 2, .leaf 3, .split 1 3 4, .leaf 5, .leaf 6]
+  check "distill: a tree as a rule list" (treeList nodes == { rules := #[(#[0], 3), (#[1], 5)], default := 6 })
+    s!"{repr (treeList nodes)}"
+  check "distill: a deeper tree" (treeList #[.split 0 1 2, .split 1 3 4, .leaf 0, .leaf 1, .leaf 2] ==
+    { rules := #[(#[0, 1], 1), (#[0], 2)], default := 0 })
+  -- the vocabulary of the imitation is the rule language's, and parses back from its text
+  let conds := playConds ++ gameConds ++ handConds ++ discardConds
+  check "distill: conditions are rule language" (conds.all fun c =>
+    (parse s!"(play (when {c.render} legal) (default legal))").toOption.any (·.play == some { rules := #[(c, .atom .legal)], default := .atom .legal }))
+  check "distill: actions are rule language" ((playActions ++ discardActions).all fun a =>
+    (parse s!"(play (default {a.render}))").toOption.any (·.play == some { default := a }))
+  -- a synthetic engine: a rule set the vocabulary can express
+  let rs := parse! ("(game (when (>= (count (and hand jacks)) 2) grand) (when (>= (count (and hand trumps)) 5) long-suit) (default pass))\n" ++
+    "(discard (default (poorest (minus hand trumps))))\n" ++
+    "(play (when declarer (highest legal)) (when last (richest (and legal beats))) (default (poorest legal)))")
+  let log ← collectRules rs 40 3 true true
+  let cfg : Distill.Config := {}
+  let plays := League.Distill.sorted (← log.play.get) 4000
+  let pp := playProblem plays
+  let pc := curve pp cfg false
+  check "distill: play decisions collected" (plays.size > 500 && (plays.filter (·.heldOut)).size > 100) s!"{plays.size}"
+  check "distill: rows and interpreter agree (play)"
+    (pc.map (fun pt => pt.agreeing.all) == interpreted pp pc plays PlaySample.agrees)
+  let own := rs.play.get!.bits SetE.bits
+  match atLevel pp pc 1.0 with
+  | some (pt, true) =>
+    check "distill: the play rules are found again, with their bits" (pt.bits == own)
+      s!"{pt.bits} bits, the rule set {own}"
+  | _ => check "distill: the play rules are imitated exactly" false s!"{pc.map (·.agreement pp)}"
+  let games := League.Distill.sorted (← log.game.get) 4000
+  let gp := gameProblem games
+  let gc := curve gp cfg false
+  check "distill: bids and declarations collected" (games.any (·.auction) && games.any (!·.auction)) s!"{games.size}"
+  check "distill: rows and interpreter agree (game)"
+    (gc.map (fun pt => pt.agreeing.all) == interpreted gp gc games GameSample.agrees)
+  let ownGame := rs.game.get!.bits fun _ => gameBits
+  match atLevel gp gc 1.0 with
+  | some (pt, true) =>
+    check "distill: the game rules are found again, with their bits" (pt.bits == ownGame)
+      s!"{pt.bits} bits, the rule set {ownGame}"
+  | _ => check "distill: the game rules are imitated exactly" false s!"{gc.map (·.agreement gp)}"
+  let discards := League.Distill.sorted (← log.discard.get) 4000
+  let dp := discardProblem rs.game discards
+  let dc := curve dp cfg true
+  check "distill: discards collected" (discards.size > 5) s!"{discards.size}"
+  check "distill: rows and interpreter agree (discard)"
+    (dc.map (fun pt => pt.agreeing.all) == interpreted dp dc discards (DiscardSample.agrees rs.game))
+  check "distill: the discard is imitated" ((atLevel dp dc 1.0).any (·.2))
+  let hands := League.Distill.sorted (← log.hand.get) 4000
+  let hp := handProblem rs.game hands
+  let hc := curve hp cfg true
+  check "distill: rows and interpreter agree (hand)"
+    (hc.map (fun pt => pt.agreeing.all) == interpreted hp hc hands (HandSample.agrees rs.game))
+  check "distill: no hand rules: none needed" ((atLevel hp hc 1.0).any fun (pt, ok) => ok && pt.bits == 0)
+  -- no skat information in the hand game: an engine that declares grand after picking up a jack
+  -- in the skat, and plays a hand game exactly when its game on the ten cards is grand
+  let rsH := parse! ("(game (when (any (and skat jacks)) grand) (when (>= (count (and hand jacks)) 2) grand) " ++
+    "(when (>= (count (and hand trumps)) 5) long-suit) (default pass))\n(hand (when grand-game hand) (default pickup))")
+  let logH ← collectRules rsH 60 5 true false
+  let handsH := League.Distill.sorted (← logH.hand.get) 4000
+  let declH := (League.Distill.sorted (← logH.game.get) 4000).filter (!·.auction)
+  check "distill: hand games with and without a grand from the skat" (handsH.any (·.plays) && handsH.any (!·.plays)
+    && declH.any fun d => !d.hand && d.kind == .grand && (declareGame rsH.game.get! (d.cards.diff d.skat) d.bid true d.forehand).1.kind != .grand)
+    s!"{handsH.size} hand decisions"
+  check "distill: the hand rules see the game of the ten cards" (handsH.all fun h =>
+    (handGame rsH.game h) == (declareGame rsH.game.get! h.cards h.bid true h.forehand).1)
+  let hpH := handProblem rsH.game handsH
+  let hcH := curve hpH cfg true
+  check "distill: a hand rule on the game of the ten cards is found again" ((atLevel hpH hcH 1.0).any (·.2))
+    s!"{hcH.map (·.agreement hpH)}"
+  check "distill: rows and interpreter agree (hand, a game from the skat)"
+    (hcH.map (fun pt => pt.agreeing.all) == interpreted hpH hcH handsH (HandSample.agrees rsH.game))
+  -- and with the agent of the rule set itself, which sees nothing but the ten cards
+  let simpleA ← AI.simpleAgent "simple" .firstLegal 1
+  let mut byAgent : Array Nat := #[]
+  for pt in hcH do
+    let a ← RuleSet.agent "h" { game := rsH.game, hand := pt.list.map (·.toRules hpH) } simpleA
+    let mut n := 0
+    for h in handsH do
+      let v : AuctionView := { seat := if h.forehand then 0 else 1, hand := h.cards, history := #v[0, 0, 0] }
+      if (← a.playHand v h.bid) == h.plays then n := n + 1
+    byAgent := byAgent.push n
+  check "distill: rows and the rule agent agree (hand)"
+    (hcH.map (fun pt => pt.agreeing.all) == byAgent) s!"{byAgent}"
+  -- the held-out deals: every fourth, every other of those for the test, the rest validate
+  let splits := (List.range 16).map fun d => League.Distill.heldOutOf 4 (7 * d + 3)
+  check "distill: validation and test deals" (splits == (List.range 16).map fun d =>
+    (d % 4 == 3, d % 8 == 7))
+  let np := sizes pp
+  check "distill: decisions to validate and to test" (np.valid.all (· > 0) && np.test.all (· > 0)) s!"{repr np}"
+  check "distill: the agreement of a point is that of the validation"
+    (pc.all fun pt => pt.agreement pp == agreementOf pp pt.agreeing .valid && pt.testAgreement pp == agreementOf pp pt.agreeing .test)
+  let (lo, hi) := wilson 45 50
+  check "distill: a Wilson interval" (lo > 0.78 && lo < 0.79 && hi > 0.95 && hi < 0.96) s!"{lo} {hi}"
+  -- pruning the game rules never lowers the weaker of bids and declarations
+  check "distill: pruning keeps the weaker kind" ((grow gp cfg).all fun nodes =>
+    let l0 := treeList nodes
+    weakestTrainShare gp (score gp (decisions gp (prune gp l0))) + 1.0e-9 ≥ weakestTrainShare gp (score gp (decisions gp l0))
+      && (score gp (decisions gp (prune gp l0))).total ≥ (score gp (decisions gp l0)).total)
+  -- the bits of a point are those of its rule list
+  check "distill: bits of a point" (pc.all fun pt => pt.list.all fun l => (l.toRules pp).bits SetE.bits == pt.bits)
+  -- deterministic: the same decisions with deals played in parallel
+  let log3 ← collectRules rs 40 3 true true (parallel := 3)
+  let plays3 := League.Distill.sorted (← log3.play.get) 4000
+  check "distill: the same decisions in parallel" (plays3.map (·.card) == plays.map (·.card)
+    && plays3.map (·.heldOut) == plays.map (·.heldOut))
+  check "distill: the same curve in parallel" ((curve (playProblem plays3) cfg false).map (·.bits) == pc.map (·.bits))
+  -- a whole league: the rule sets parse back, with the bits reported
+  let stats ← League.Stats.new
+  let e : League.Distill.Engine :=
+    { name := "x", kind := "rules", hello := League.rulesHello "x" rs, stats
+      factory := fun tally b p => League.rulesFactory "x" rs stats tally b p }
+  let written ← IO.mkRef (0 : Nat)
+  let j ← League.Distill.distill e { leagues := #["play"], games := #["suit"], deals := #[("play", 1)], play := false }
+    (fun _ _ _ _ => written.modify (· + 1))
+  let lv := (j.getObjValD "leagues").getObjValD "play" |>.getObjValD "levels" |>.getObjValD "90"
+  let text := (lv.getObjValD "text").getStr?.toOption.getD ""
+  check "distill: a distilled rule set parses, with its bits" (match parse text with
+    | .ok d => some (d.leagueBits "play") == (lv.getObjValD "bits").getNat?.toOption && d.play.isSome && d.game.isNone
+    | .error _ => false) text
+  check "distill: a rule set per level" ((← written.get) == League.Distill.levels.size)
+  check "distill: its source in the header" ((metadata text).lookup "author" == some "distilled from x")
+
+end Distillation
+
 def main : IO UInt32 := do
   let ((), t) ← (do
     testRules
@@ -2095,6 +2314,7 @@ def main : IO UInt32 := do
     testCrossPlay
     testShards
     testPlay
-    testRuleSets).run {}
+    testRuleSets
+    testDistill).run {}
   IO.println s!"{t.passed} passed, {t.failed} failed"
   return if t.failed == 0 then 0 else 1
