@@ -674,18 +674,19 @@ def tournamentMarkdown (res : Json) : String := Id.run do
     let cx := get lg ["complexity"]
     let pts := Tournament.arrOf (get cx ["points"])
     if pts.any (get · ["kind"] == Json.str "rules") then
-      out := out ++ s!"\n\n### {title}: complexity\n\nBits: exact code length of a rule set (docs/rules.md); " ++
+      out := out ++ s!"\n\n### {title}: complexity\n\nBits: exact code length of the sections a rule set plays in this league (docs/rules.md); " ++
         "for other submissions 8 × the gzip-compressed bytes of their source (marked ~). Δ best: the " ++
         s!"mean difference to the best engine, {fmt (get cx ["best_engine"])}, on the same deals. " ++
-        "Pareto: no other participant has at most the bits and at least the rating.\n\n" ++
-        table ["Participant", "Kind", "Bits", "Rating", "Δ best", "Pareto"]
+        "Frontier: no other rule set has at " ++
+        "most the bits and at least the rating.\n\n" ++
+        table ["Participant", "Kind", "Bits", "Rating", "Δ best", "Frontier (rule sets)"]
           ((pts.qsort fun a b => Tournament.floatOf (get a ["bits"]) < Tournament.floatOf (get b ["bits"])).map fun r =>
             [fmt (get r ["name"]), fmt (get r ["kind"]),
              (if get r ["exact"] == Json.bool true || get r ["bits"] == .null then "" else "~") ++ fmt (get r ["bits"]),
              fmt (get r ["rating"]),
              (if get r ["vs_best"] == .null then "–" else
                s!"{fmt (get r ["vs_best", "mean"])} ± {fmt (get r ["vs_best", "stderr"])}"),
-             if get r ["pareto"] == Json.bool true then "yes" else ""])
+             if get r ["pareto_rules"] == Json.bool true then "yes" else ""])
   return out
 
 def mergeAndWrite (o : Options) (shards : Array Json) : IO UInt32 := do

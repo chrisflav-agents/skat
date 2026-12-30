@@ -56,10 +56,17 @@ def rulesFactory (name : String) (rs : RuleSet.RuleSet) (stats : Stats) (bidding
     declare := fun v m h => if bid then timed stats "declare" (a.declare v m h) else a.declare v m h
     play := fun v => if rs.play.isSome then timed stats "play" (a.play v) else a.play v }
 
-/-- The complexity of a rule set in the results: bits of its code, nodes and rules. -/
+/--
+The complexity of a rule set in the results: bits of its code, nodes and rules,
+and the bits each match league it can enter charges (`RuleSet.leagueBits`: the
+sections it plays there).
+-/
 def rulesComplexityJson (rs : RuleSet.RuleSet) : Json :=
+  let leagues := [("play", rs.play.isSome), ("bidding", rs.game.isSome),
+    ("full", rs.game.isSome && rs.play.isSome)].filterMap fun (l, ok) => if ok then some l else none
   Json.mkObj [("bits", Lean.toJson rs.bits), ("nodes", Lean.toJson rs.nodes),
-    ("rules", Lean.toJson rs.ruleCount)]
+    ("rules", Lean.toJson rs.ruleCount),
+    ("league_bits", Json.mkObj (leagues.map fun l => (l, Lean.toJson (rs.leagueBits l))))]
 
 /-- Read and parse a rule file; the error names the file. -/
 def loadRuleFile (path : System.FilePath) : IO (RuleSet.RuleSet × String) := do

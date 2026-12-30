@@ -635,7 +635,7 @@ def merge (shards : Array Json) (records : Bool := false) : Except String Json :
        ("leagues", Json.mkObj leagues)]))
   let leagues := (matchLeagues.filter s.leagues.contains).toList.map fun l =>
     let lg := leagueJson s l (participants l ok) outs
-    (l, lg.setObjVal! "complexity" (Complexity.json lg merged))
+    (l, lg.setObjVal! "complexity" (Complexity.json l lg merged))
   let dates := (byIndex.map (fun x => strOf (get x ["date"]))).qsort (· < ·)
   let games ← if records then do
       let rows ← gameRecords expected outs

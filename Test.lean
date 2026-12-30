@@ -1821,6 +1821,9 @@ def testRuleSets : TestM Unit := do
   -- the examples: they parse, read back from their canonical text, and keep their bits
   let expected : List (String × Nat × Nat) :=
     [("minimal", 3, 56), ("trump-out", 6, 204), ("classic", 18, 790), ("club-player", 31, 1767)]
+  -- the sections each league charges: play the play rules, bidding game, hand and discard, full all
+  let leagueBits : List (String × Nat × Nat × Nat) :=
+    [("minimal", (7, 45, 56)), ("trump-out", (130, 70, 204)), ("classic", (315, 471, 790)), ("club-player", (838, 925, 1767))]
   for (f, n, bits) in expected do
     let text ← IO.FS.readFile s!"rules/{f}.skr"
     match parse text with
@@ -1829,6 +1832,13 @@ def testRuleSets : TestM Unit := do
       check s!"rules: {f} reads back from its canonical text" ((parse rs.render).toOption == some rs)
       check s!"rules: {f} has {n} rules" (rs.ruleCount == n) s!"{rs.ruleCount}"
       check s!"rules: {f} is {bits} bits" (rs.bits == bits) s!"{rs.bits}"
+      let lb := (rs.leagueBits "play", rs.leagueBits "bidding", rs.leagueBits "full")
+      check s!"rules: {f} per league (play, bidding, full)" (lb == ((leagueBits.lookup f).getD (0, 0, 0))) s!"{lb}"
+      let code := rs.encode
+      check s!"rules: the code word of {f} has its bits" (code.size == bits) s!"{code.size}"
+      check s!"rules: {f} reads back from its code word" (RuleSet.decode code == some rs)
+      check s!"rules: a part of the code word of {f} is none" (RuleSet.decode code.pop == none)
+      check s!"rules: more than the code word of {f} is none" (RuleSet.decode (code.push false) == none)
       check s!"rules: {f} has an author" ((metadata text).lookup "author" == some "Skat leaderboard")
   -- the code, by hand: 4 section bits, then per rule a bit and its parts
   check "rules: bits of the smallest play rules" ((parse! "(play (default legal))").bits == 4 + 1 + 6)
@@ -1926,12 +1936,13 @@ def testRuleSets : TestM Unit := do
   let lg := Json.mkObj [("ratings", Json.arr #[rated "house agent" 0.0, rated "e" 5.0, rated "a" (-10.0),
       rated "b" 3.0, rated "c" (-1.0)]),
     ("pairs", Json.arr #[pair "e" "house agent" 5.0, pair "a" "e" (-15.0), pair "e" "b" 2.0, pair "c" "e" (-6.0)])]
-  let sub (n : String) (bits : Option Nat) (gz : Nat) : Json := Json.mkObj ([("name", Json.str n),
-    ("code", Json.mkObj [("gzip_bytes", Lean.toJson gz)])] ++
+  let sub (n : String) (bits : Option Nat) (gz : Nat) (files : Nat := 1) : Json := Json.mkObj ([("name", Json.str n),
+    ("code", Json.mkObj [("gzip_bytes", Lean.toJson gz), ("files", Lean.toJson files)])] ++
     (match bits with
-     | some b => [("kind", Json.str "rules"), ("complexity", Json.mkObj [("bits", Lean.toJson b)])]
+     | some b => [("kind", Json.str "rules"), ("complexity", Json.mkObj [("bits", Lean.toJson (b + 1000)),
+         ("league_bits", Json.mkObj [("play", Lean.toJson b)])])]
      | none => []))
-  let cx := League.Complexity.json lg #[sub "e" none 100, sub "a" (some 50) 30, sub "b" (some 60) 30, sub "c" (some 70) 30]
+  let cx := League.Complexity.json "play" lg #[sub "e" none 100, sub "a" (some 50) 30, sub "b" (some 60) 30, sub "c" (some 70) 30]
   let pts := (match League.Tournament.get cx ["points"] with | .arr xs => xs | _ => #[])
   let ptOf (n : String) := (pts.find? (League.Tournament.get · ["name"] == Json.str n)).getD .null
   check "rules: the best engine" (League.Tournament.get cx ["best_engine"] == Json.str "e")
@@ -1943,7 +1954,14 @@ def testRuleSets : TestM Unit := do
       && League.Tournament.floatOf (League.Tournament.get (ptOf "b") ["vs_best", "ci_high"]) == 0.0
       && League.Tournament.get (ptOf "e") ["vs_best"] == .null)
   let front (k : String) := pts.filterMap fun p => if League.Tournament.get p [k] == .bool true then some (League.Tournament.strOf (League.Tournament.get p ["name"])) else none
-  check "rules: the Pareto frontier" (front "pareto" == #["e", "a", "b"]) s!"{front "pareto"}"
+  check "rules: the bits of the league" (League.Tournament.floatOf (League.Tournament.get (ptOf "a") ["bits"]) == 50.0)
+  check "rules: no frontier across kinds" (pts.all (League.Tournament.get · ["pareto"] == .null))
+  -- a league without league_bits (older results) has the total; an engine without code files no bits
+  let cx2 := League.Complexity.json "bidding" lg #[sub "e" none 100 0, sub "a" (some 50) 30, sub "b" (some 60) 30, sub "c" (some 70) 30]
+  let pts2 := (match League.Tournament.get cx2 ["points"] with | .arr xs => xs | _ => #[])
+  let pt2 (n : String) := (pts2.find? (League.Tournament.get · ["name"] == Json.str n)).getD .null
+  check "rules: the total bits without league bits" (League.Tournament.floatOf (League.Tournament.get (pt2 "a") ["bits"]) == 1050.0)
+  check "rules: no gzip bits without code files" (League.Tournament.get (pt2 "e") ["bits"] == .null)
   check "rules: the frontier of the rule sets" (front "pareto_rules" == #["a", "b"]) s!"{front "pareto_rules"}"
   -- a job of the play league with a rule set: interpreted, timed
   let stats ← League.Stats.new
