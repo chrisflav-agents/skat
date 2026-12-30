@@ -1098,6 +1098,10 @@ def testRatings : TestM Unit := do
     (Lean.Json.arr #[Lean.Json.mkObj [("build_seconds", Lean.toJson (1200 : Nat))]])
   check "plan: the builds take their part of a shard" (shardsOf quick == 1 && shardsOf slow == 3 &&
     shardsOf (plan {} #["full"] #[] 10 slowPrev) == 3) s!"{quick.compress} {slow.compress}"
+  -- rule sets: no builds, but pairs like any participant
+  let withRules := plan { buildSeconds := 1200.0 } #["full"] #[] 10 (prev 40.0 20.0) 8
+  check "plan: rule sets are not built" (shardsOf withRules == 1 &&
+    Tournament.floatOf (Tournament.get withRules ["setup_seconds"]) == 2.0 * 1200.0) withRules.compress
   -- histograms of answer times add up across shards
   let xs := #[120000, 250000, 250000, 3000000, 90000000]
   let h := Histogram.ofTimes xs

@@ -689,10 +689,13 @@ def pooledSd (league : Json) : Option Float :=
   if den == 0 then none else some (Float.sqrt (num / den.toFloat))
 
 /--
-Deals per league and shards for a tournament of `entries` registry entries.
-`previous` is the last tournament's results (or `null`).
+Deals per league and shards for a tournament of `entries` registry entries, of
+which `ruleSets` are rule sets. `previous` is the last tournament's results (or
+`null`). Rule sets are participants like any other, so they add pairs to every
+match league; they are not built and play no open league, so they add no setup.
 -/
-def plan (o : PlanOptions) (leagues games : Array String) (entries : Nat) (previous : Json) : Json := Id.run do
+def plan (o : PlanOptions) (leagues games : Array String) (entries : Nat) (previous : Json)
+    (ruleSets : Nat := 0) : Json := Id.run do
   let mut deals : Array (String × Nat) := #[]
   let mut basis : List (String × Json) := []
   let mut perDeal : Array Float := #[]
@@ -731,7 +734,7 @@ def plan (o : PlanOptions) (leagues games : Array String) (entries : Nat) (previ
     | .null => o.openSeconds
     | v => floatOf v
   let total := o.shardHours * 3600.0
-  let setup := entries.toFloat * (build + openSecs)
+  let setup := (entries - ruleSets).toFloat * (build + openSecs)
   -- the matches keep at least a quarter of the time, however long the builds take
   let budget := max (total / 4.0) (total - setup) * (max 1 o.parallel).toFloat
   let need := ((units deals).toFloat * secs / budget).ceil.toUInt64.toNat

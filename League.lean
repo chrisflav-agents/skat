@@ -287,12 +287,27 @@ def Target.manifest (o : Options) (t : Target) : IO Manifest := do
   IO.ofExcept (checkRegistryName t.registryName m)
   return { m with name := t.registryName.getD m.name }
 
+/-- The name of a rule set given by `--rules FILE`: `rules-` and the file's stem, as in the
+registry (`rules/classic.skr` is `rules-classic`). -/
+def rulesNameOf (file : String) : String :=
+  "rules-" ++ ((System.FilePath.mk file).fileStem.getD file)
+
+/-- Refuse participants of the same name, or of the house agent's: their results and games
+would be mixed up. -/
+def checkNames (names : Array String) : IO Unit := do
+  for i in [0:names.size] do
+    let n := names[i]!
+    if n == Tournament.houseName then throw (IO.userError s!"a participant may not be named {n}")
+    if (names.extract 0 i).contains n then throw (IO.userError s!"two participants are named {n}")
+
 def targets (o : Options) : IO (Array Target) := do
   if !o.paths.isEmpty || !o.rulesFiles.isEmpty then
+    let rules := o.rulesFiles.map fun (p : String) =>
+      { name := rulesNameOf p, dir := ".", isLocal := true
+        source := Json.mkObj [("path", Json.str p)], rules := some p : Target }
+    checkNames (rules.map (·.name))
     return o.paths.map (fun (p : String) => { name := p, dir := p, isLocal := true, source := Json.mkObj [("path", Json.str p)] }) ++
-      o.rulesFiles.map fun (p : String) =>
-        { name := ((System.FilePath.mk p).fileStem.getD p), dir := ".", isLocal := true
-          source := Json.mkObj [("path", Json.str p)], rules := some p }
+      rules
   let entries ← match parseRegistry (← IO.FS.readFile o.registry) with
     | .ok es => pure es
     | .error e => throw (IO.userError s!"{o.registry}: {e}")
@@ -614,6 +629,7 @@ def runCmd (o : Options) : IO UInt32 := do
       | some e => failed e
       | none => try runOne o t graded catch e => failed (toString e)
     subs := subs.push r
+  checkNames (subs.map fun s => Tournament.strOf (get s ["name"]))
   let sandbox := sandboxJson o
   let res := Json.mkObj [("protocol", Lean.toJson version), ("lean", Json.str Lean.versionString),
     ("date", Json.str (← utcNow)), ("commit", Json.str (← commitOf o)),
@@ -746,6 +762,7 @@ def tournamentCmd (o : Options) : IO UInt32 := do
     entrants := entrants.push { name, hello, sub := ← Submission.new st.cmd o.cfg.limits st.stats
                                 tallies := ← Tournament.matchLeagues.mapM fun l => do return (l, ← Tally.new) }
   for r in ruleSets do entrants := entrants.push (← r.entrant o)
+  checkNames (entrants.map (·.name))
   let all := Tournament.jobs s (entrants.map fun e => (e.name, e.hello))
   let mine := Tournament.shardJobs all shard shards
   IO.eprintln s!"== shard {shard} of {shards}: {mine.size} of {all.size} jobs"
@@ -838,8 +855,10 @@ def planCmd (o : Options) : IO UInt32 := do
   let entries ← match parseRegistry (← IO.FS.readFile o.registry) with
     | .ok es => pure es
     | .error e => throw (IO.userError s!"{o.registry}: {e}")
-  let n := if !o.paths.isEmpty then o.paths.size
-    else if o.only.isEmpty then entries.size else o.only.size
+  let chosen := if o.only.isEmpty then entries else entries.filter (o.only.contains ·.name)
+  let (n, ruleSets) := if !o.paths.isEmpty || !o.rulesFiles.isEmpty then
+      (o.paths.size + o.rulesFiles.size, o.rulesFiles.size)
+    else (chosen.size, (chosen.filter (·.rules.isSome)).size)
   let previous ← match o.previous with
     | some f =>
       if ← System.FilePath.pathExists f then
@@ -849,7 +868,7 @@ def planCmd (o : Options) : IO UInt32 := do
       else pure .null
     | none => pure .null
   let opts := { o.planOpts with parallel := o.cfg.parallel }
-  let p := Tournament.plan opts o.cfg.leagues o.cfg.games n previous
+  let p := Tournament.plan opts o.cfg.leagues o.cfg.games n previous ruleSets
   if let some f := o.json then IO.FS.writeFile f (p.compress ++ "\n")
   IO.println p.pretty
   return 0
@@ -972,6 +991,7 @@ def crossplayCmd (o : Options) : IO UInt32 := do
       IO.eprintln s!"== {t.name}: {e}"
       absent := absent.push (missing (toString e))
   let closeAll : IO Unit := do for (e, _) in entrants do e.sub.closeAll
+  try checkNames (entrants.map (·.1.name)) catch e => closeAll; throw e
   let ps := Tournament.participants "play" (entrants.map fun (e, _) => (e.name, e.hello))
   let names := ps.map (·.name)
   let plans := CrossPlay.strata s.games ps
