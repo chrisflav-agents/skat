@@ -196,7 +196,7 @@ distill (also --leagues, --games, --seed, --parallel, --json, --markdown, the sa
 frontier (also --leagues, --games, --seed, --parallel, --json, --markdown, --max-leaves,
 --max-positions); runs no submission, only rule sets and the house agent:
   --deals N          training deals per game pattern (play) or in total (bidding, full) of the
-                     matches that score the search (default 24 per pattern, 48)
+                     matches that score the search (default 24 per pattern, 192)
   --deals-play N, --deals-bidding N, --deals-full N   the same for one league
   --fresh-deals-play N, --fresh-deals-bidding N, --fresh-deals-full N   deals of the final
                      evaluation, of their own seeds (default 32 per pattern, 96)
