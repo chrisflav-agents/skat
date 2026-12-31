@@ -1047,6 +1047,11 @@ def testSite : TestM Unit := do
     let b := Complexity.behaviouralOf distill "rules-minimal" "play"
     check "site: behavioural bits of a rule set" (Site.get b ["bits"] == Lean.toJson (7 : Nat) && Site.get b ["reached"] == .bool true
       && Site.get b ["level"] == .str "90") b.compress
+    check "site: the band counts the kinds of decision of all sections" (Site.get b ["agreement_ci_kinds"] == Lean.toJson (1 : Nat))
+      (Site.get b ["agreement_ci_kinds"]).compress
+    let bb := Complexity.behaviouralOf distill "rules-minimal" "bidding"
+    check "site: the band counts every kind of every section" (Site.get bb ["agreement_ci_kinds"] == Lean.toJson (4 : Nat))
+      (Site.get bb ["agreement_ci_kinds"]).compress
     check "site: no behavioural bits of an engine not distilled" (Complexity.behaviouralOf distill "nobody" "play" == .null)
     let dfiles := generate "https://github.com/chrisflav/skat" #[{ file := r0.file, json }] "<p>METHODS</p>"
     let dfile (p : String) : String := ((dfiles.find? (·.1 == p)).map (·.2)).getD ""
@@ -2391,6 +2396,23 @@ def testFrontier : TestM Unit := do
   let warm ← League.Frontier.matchOf memo s "play" rs 1 7
   check "frontier: the house agent's memo changes no game" (plain == cold.diffs && plain == warm.diffs &&
     (← memo.hits.get) > 0) s!"{plain} {cold.diffs} {warm.diffs}"
+  -- the rule set of a budget is the best found within it, whichever budget's search found it
+  let cand (bits : Nat) (x : Float) : League.Frontier.Candidate := { rs := default, bits, diffs := #[x], origin := "" }
+  let sel := League.Frontier.selectWithin #[(8, cand 8 1.0), (16, cand 14 0.5), (32, cand 32 2.0), (64, cand 20 2.0), (128, cand 100 1.0)]
+  check "frontier: the selected rule set is the best within the budget" (sel == #[0, 0, 3, 3, 3]) s!"{sel}"
+  check "frontier: a budget keeps its own rule set when nothing else fits" (League.Frontier.selectWithin #[(8, cand 8 1.0)] == #[0])
+  -- mutants and shrinks scored at the same time are distinct, so the matches played are deterministic
+  let r1 := parse! "(play (default legal))"
+  let r2 := parse! "(play (default (poorest legal)))"
+  check "frontier: duplicates are dropped, the first stays" ((League.Frontier.dedupe #[r1, r2, r1, r2, r1]).map (·.render) == #[r1.render, r2.render])
+  let calls ← IO.mkRef 0
+  let counted ← League.Frontier.cachedScore fun rs => do
+    calls.modify (· + 1)
+    pure #[playAgreement tinyLabels (rs.play.getD { default := .atom .legal })]
+  let params2 : League.Frontier.SearchParams := { generations := 6, children := 6 }
+  let res1 ← League.Frontier.searchBudget counted v "play" tinyBits #[("start", parse! "(play (default legal))")] params2
+  let n1 ← calls.get
+  check "frontier: every match played is counted once" (res1.any fun r => r.evaluations == n1) s!"{res1.map (·.evaluations)} {n1}"
   -- a tiny search: deterministic, its rule sets parse with the bits it reports
   let marks := classics.filter (·.1 == "rules-minimal")
   let files ← IO.mkRef (#[] : Array (String × String))
@@ -2405,6 +2427,9 @@ def testFrontier : TestM Unit := do
       League.Site.get bj ["text"] == .str t && (parse t).toOption.any fun rs =>
         League.Site.get bj ["bits"] == Lean.toJson (rs.leagueBits "play") &&
           (rs.leagueBits "play").toFloat ≤ (League.Site.num? (League.Site.get bj ["budget"])).getD 0.0)
+  let trains := budgets.filterMap fun b => League.Site.num? (League.Site.get b ["train"])
+  check "frontier: the training score does not fall with the budget"
+    (trains.size == budgets.size && (trains.zip (trains.extract 1 trains.size)).all fun (x, y) => y + 1.0e-9 ≥ x) s!"{trains}"
   check "frontier: the header says where it comes from" ((← files.get).all fun (_, t) =>
     (metadata t).lookup "author" == some "skat-league frontier")
   match League.Frontier.checked res with

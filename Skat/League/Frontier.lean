@@ -24,9 +24,14 @@ the league charges at most that many bits for (`RuleSet.leagueBits`).
 3. **Search.** From the best seed, a local search of the rule language
    (`Skat.RuleSet.Search.mutant`): every generation several mutants within the
    budget, each scored by its duplicate match against the house agent on the
-   training deals; the best mutant replaces the current rule set if it scores
-   higher, or as high with no more bits.
-4. **Evaluation.** The best rule set of every budget, and the classic rule sets,
+   training deals; the best mutant replaces the current rule set if it improves
+   on it by more than `significance` standard errors of their paired difference
+   (`Candidate.improves`), or decides the same on every deal with no more bits.
+4. **Selection.** The searches of the budgets are independent local searches, so
+   a larger budget may end below a smaller one: the rule set of a budget is the best
+   (training score, then fewer bits) of all those found with at most that many bits
+   (`selectWithin`), which makes the frontier monotone in the budget.
+5. **Evaluation.** The selected rule sets, and the classic rule sets,
    play the league on fresh deals, which play no part in the search: their
    difference to the house agent there is the frontier's strength.
 
@@ -53,7 +58,7 @@ structure Settings where
   games : Array String := #["suit", "grand", "null"]
   budgets : Array (String × Array Nat) := defaultBudgets
   /-- Training deals per league: per game pattern in the play league, in total in the others. -/
-  deals : Array (String × Nat) := #[("play", 24), ("bidding", 48), ("full", 48)]
+  deals : Array (String × Nat) := #[("play", 24), ("bidding", 192), ("full", 192)]
   /-- Fresh deals of the final evaluation, as `deals`. -/
   freshDeals : Array (String × Nat) := #[("play", 32), ("bidding", 96), ("full", 96)]
   /-- Teacher deals: of the card play per game pattern (`play`), of the bidding in total (`bidding`). -/
@@ -307,6 +312,30 @@ def cachedScore (score : RuleSet → IO (Array Float)) : IO (RuleSet → IO (Arr
     cache.modify (·.insert k x)
     return (x, true)
 
+/-- `xs` without repeats (by their canonical text), in order of first appearance: what is scored at
+the same time must not contain a rule set twice, or whether its match is played or remembered
+(`cachedScore`) would depend on the scheduling and `evaluations` would not be deterministic. -/
+def dedupe (xs : Array RuleSet) : Array RuleSet := Id.run do
+  let mut seen : Std.HashSet String := {}
+  let mut out := #[]
+  for rs in xs do
+    if !seen.contains rs.render then
+      seen := seen.insert rs.render
+      out := out.push rs
+  return out
+
+/-- The rule set of every budget: for each `(budget, candidate)` of the searches (in the order of
+`budgets`), the index of the best candidate (`Candidate.better`: score, then fewer bits, then the
+first) of all those with at most `budget` bits, so no budget's rule set is beaten by one that fits
+it. -/
+def selectWithin (found : Array (Nat × Candidate)) : Array Nat :=
+  found.map fun (budget, _) => Id.run do
+    let mut best : Option Nat := none
+    for j in [0:found.size] do
+      let c := found[j]!.2
+      if c.bits ≤ budget && best.all fun i => c.better found[i]!.2 then best := some j
+    return best.getD 0
+
 /-- Score rule sets at the same time (each match is parallel over its deals as well). -/
 def scoreAll (score : RuleSet → IO (Array Float × Bool)) (xs : Array RuleSet) : IO (Array (Array Float × Bool)) := do
   let tasks ← xs.mapM fun rs => IO.asTask (score rs)
@@ -343,6 +372,7 @@ def searchBudget (score : RuleSet → IO (Array Float × Bool)) (v : Vocab) (l :
       let (m, g') := mutant v l bits cur.rs g
       g := g'
       if let some m := m then kids := kids.push m
+    kids := dedupe kids
     if kids.isEmpty then continue
     let xs ← scoreAll score kids
     evals := evals + (xs.filter (·.2)).size
@@ -357,9 +387,12 @@ def searchBudget (score : RuleSet → IO (Array Float × Bool)) (v : Vocab) (l :
       -- the same decisions on every training deal (a rule that never fires) with no more bits
       else if b.diffs == cur.diffs && b.bits ≤ cur.bits then cur := b
   -- drop what does not help: rules, parts of conditions and optional sections, as long as the
-  -- score does not go down (every round the best such shrink, ties: fewer bits, then the first)
+  -- score does not go down (every round the best such shrink, ties: fewer bits, then the first).
+  -- Not the significance test of the loop: that one guards against taking a change for luck, but
+  -- a shrink is taken for free, and "not significantly worse" would let the score drift down by
+  -- a standard error with every round; the score on the training deals must not fall at all.
   for _ in [0:cur.rs.nodes + 1] do
-    let smaller := shrinks l cur.rs
+    let smaller := dedupe (shrinks l cur.rs)
     if smaller.isEmpty then break
     let xs ← scoreAll score smaller
     evals := evals + (xs.filter (·.2)).size
@@ -446,18 +479,28 @@ def searchLeague (memo : HouseMemo) (s : Settings) (l : String) (landmarks : Arr
       ("steps", Json.arr (r.steps.map fun (gen, x, b) => Json.arr #[Lean.toJson gen, Lean.toJson (round2 x), Lean.toJson b]))])
     progress (Json.mkObj [("budgets", Json.arr out)])
   let t2 ← IO.monoMsNow
-  -- the final evaluation on fresh deals, every rule set at the same time
+  -- the rule set of every budget: the best found within it, by any budget's search
+  let pick := selectWithin (found.map fun (b, r) => (b, r.best))
+  let chosen := pick.map fun j => found[j]!.2.best
+  -- the final evaluation on fresh deals, every distinct rule set at the same time
   let evalFresh (rs : RuleSet) : IO ArenaReport := matchOf memo s l rs freshDeals s.freshSeed
-  let tasks ← (found.map (·.2.best.rs) ++ marks.map (·.2)).mapM fun rs => IO.asTask (evalFresh rs)
+  let distinct := dedupe (chosen.map (·.rs) ++ marks.map (·.2))
+  let tasks ← distinct.mapM fun rs => IO.asTask (evalFresh rs)
   let reports ← tasks.mapM fun t => IO.ofExcept t.get
+  let freshOf (rs : RuleSet) : ArenaReport := reports[(distinct.findIdx? (·.render == rs.render)).getD 0]!
   let mut budgetsJson : Array Json := #[]
   for i in [0:found.size] do
-    let (bits, r) := found[i]!
-    let fresh := reports[i]!
-    let text := skrText l bits s r.best fresh
+    let (bits, _) := found[i]!
+    let c := chosen[i]!
+    let fresh := freshOf c.rs
+    let text := skrText l bits s c fresh
     let file := fileName l bits
     write file text
-    budgetsJson := budgetsJson.push ((out[i]!.setObjVal! "fresh" (meanErr fresh)).setObjVal! "file" (Json.str file)
+    -- the search of the budget (evaluations, steps), the rule set selected for it
+    let entry := out[i]!.setObjVal! "bits" (Lean.toJson c.bits) |>.setObjVal! "rules" (Lean.toJson c.rs.ruleCount)
+      |>.setObjVal! "origin" (Json.str c.origin) |>.setObjVal! "train" (Lean.toJson (round2 c.score))
+      |>.setObjVal! "found_at" (Lean.toJson found[pick[i]!]!.1)
+    budgetsJson := budgetsJson.push ((entry.setObjVal! "fresh" (meanErr fresh)).setObjVal! "file" (Json.str file)
       |>.setObjVal! "text" (Json.str text))
   let trainOf (rs : RuleSet) : IO Float := do return ArenaReport.mean (← sc rs).1
   let mut marksJson : Array Json := #[]
@@ -465,7 +508,7 @@ def searchLeague (memo : HouseMemo) (s : Settings) (l : String) (landmarks : Arr
     let (n, rs) := marks[k]!
     marksJson := marksJson.push (Json.mkObj [("name", Json.str n), ("bits", Lean.toJson (rs.leagueBits l)),
       ("rules", Lean.toJson rs.ruleCount), ("train", Lean.toJson (round2 (← trainOf rs))),
-      ("fresh", meanErr reports[found.size + k]!)])
+      ("fresh", meanErr (freshOf rs))])
   let t3 ← IO.monoMsNow
   return Json.mkObj [("teacher", teacherJson), ("budgets", Json.arr budgetsJson), ("landmarks", Json.arr marksJson),
     ("seconds", Json.mkObj [("teacher", Lean.toJson ((t1 - t0) / 1000)), ("search", Lean.toJson ((t2 - t1) / 1000)),
@@ -546,7 +589,8 @@ def checkedBudget (l : String) (b : Json) : Option Json := do
     | .str f => if f == fileName l budget then Json.str f else .null
     | _ => .null
   return Json.mkObj [("budget", Lean.toJson budget), ("bits", Lean.toJson bits), ("rules", Lean.toJson rs.ruleCount),
-    ("train", train), ("fresh", fresh), ("file", file), ("text", Json.str text)]
+    ("train", train), ("fresh", fresh), ("file", file), ("text", Json.str text),
+    ("found_at", (nat? (get b ["found_at"])).map Lean.toJson |>.getD .null)]
 
 def checkedLandmark (j : Json) : Option Json := do
   let .str name := get j ["name"] | none
@@ -554,6 +598,33 @@ def checkedLandmark (j : Json) : Option Json := do
   let fresh ← checkedDiff (get j ["fresh"])
   return Json.mkObj [("name", Json.str name), ("bits", Lean.toJson bits), ("fresh", fresh),
     ("train", (num? (get j ["train"])).map Lean.toJson |>.getD .null)]
+
+/-- A UTC time as `skat-league` writes it (`2026-12-31T12:57:00Z`), else `null`. -/
+def checkedDate (j : Json) : Json :=
+  match j with
+  | .str d =>
+    let ok := d.length == 20 && (d.toList.zipIdx.all fun (c, i) =>
+      if i == 4 || i == 7 then c == '-' else if i == 10 then c == 'T' else if i == 13 || i == 16 then c == ':'
+      else if i == 19 then c == 'Z' else c.isDigit)
+    if ok then j else .null
+  | _ => .null
+
+/-- A commit as a hexadecimal hash of at most 64 digits (empty if unknown), else `null`. -/
+def checkedCommit (j : Json) : Json :=
+  match j with
+  | .str c => if c.length ≤ 64 && c.all (fun x => x.isDigit || ('a' ≤ x && x ≤ 'f')) then j else .null
+  | _ => .null
+
+/-- A count per league as the configuration gives it: of the leagues of the site, natural numbers. -/
+def checkedPerLeague (j : Json) : Json :=
+  Json.mkObj (["play", "bidding", "full"].filterMap fun l => (nat? (get j [l])).map fun n => (l, Lean.toJson n))
+
+/-- The configuration of the results, of what the site shows: natural numbers only. -/
+def checkedConfig (cfg : Json) : Json :=
+  let n (k : String) : Json := (nat? (get cfg [k])).map Lean.toJson |>.getD .null
+  Json.mkObj [("seed", n "seed"), ("deals", checkedPerLeague (get cfg ["deals"])),
+    ("fresh_deals", checkedPerLeague (get cfg ["fresh_deals"])), ("generations", n "generations"),
+    ("children", n "children")]
 
 /-- The results of `skat-league frontier` as the published results keep them: checked
 (`checkedBudget`), and only what the site shows. `none` if they are not results of
@@ -565,10 +636,8 @@ def checked (j : Json) : Option Json := do
     if lg == .null then none else
     some (l, Json.mkObj [("budgets", Json.arr ((arrOf (get lg ["budgets"])).filterMap (checkedBudget l))),
       ("landmarks", Json.arr ((arrOf (get lg ["landmarks"])).filterMap checkedLandmark))])
-  let cfg := get j ["config"]
-  return Json.mkObj [("kind", Json.str "frontier"), ("date", get j ["date"]), ("commit", get j ["commit"]),
-    ("config", Json.mkObj [("seed", get cfg ["seed"]), ("deals", get cfg ["deals"]), ("fresh_deals", get cfg ["fresh_deals"]),
-      ("generations", get cfg ["generations"]), ("children", get cfg ["children"])]),
+  return Json.mkObj [("kind", Json.str "frontier"), ("date", checkedDate (get j ["date"])),
+    ("commit", checkedCommit (get j ["commit"])), ("config", checkedConfig (get j ["config"])),
     ("leagues", Json.mkObj leagues)]
 
 end Skat.League.Frontier

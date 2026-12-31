@@ -125,8 +125,10 @@ the house agent of the engine and of the distilled rule set on the same deals.
 `agreement_ci` combines the 95% intervals `[loᵢ, hiᵢ]` of the sections (each already the lowest
 bounds of its kinds) as `[min loᵢ, min hiᵢ]`: if every section's interval holds its true
 agreement `pᵢ`, then `min loᵢ ≤ min pᵢ ≤ min hiᵢ`, so the band holds the lowest agreement with
-probability at least `1 − 0.05 k` for `k` sections (a union bound, not an exact 95% interval).
-Sections without decisions (`test_ci` null) do not count.
+probability at least `1 − 0.05 m` for `m` the number of kinds of decision with samples, summed
+over all sections (`agreement_ci_kinds`; a section's own interval is already the lowest bound of
+its kinds, each a 95% interval, so every kind is one more event of the union bound; not an exact
+95% interval). Sections without decisions (`test_ci` null) and kinds without samples do not count.
 -/
 def behaviouralOf (distill : Json) (name l : String) : Json := Id.run do
   let some e := (arrOf (get distill ["engines"])).find? (fun e => strOf (get e ["name"]) == name) | return .null
@@ -139,13 +141,19 @@ def behaviouralOf (distill : Json) (name l : String) : Json := Id.run do
     | some a => some (match m with | some b => min a b | none => a)
     | none => m) none
   let agreement := lowest fun pt => num? (get pt ["test"])
+  let kindsOf (sec : Json) : Nat :=
+    let pt := get sec ["levels", primary]
+    match get pt ["by_kind"] with
+    | .obj kvs => (kvs.toList.filter fun (_, v) => v != .null).length
+    | _ => if get pt ["test_ci"] == .null then 0 else 1
+  let kinds := secs.foldl (fun n sec => n + kindsOf sec) 0
   let ci : Json := match lowest (fun pt => (arrOf (get pt ["test_ci"]))[0]? >>= num?),
       lowest (fun pt => (arrOf (get pt ["test_ci"]))[1]? >>= num?) with
     | some lo, some hi => Lean.toJson #[lo, hi]
     | _, _ => .null
   return Json.mkObj [("bits", get lv ["bits"]), ("level", Json.str primary), ("reached", get lv ["reached"]),
     ("rules", get lv ["rules"]), ("agreement", match agreement with | some a => Lean.toJson a | none => .null),
-    ("agreement_ci", ci),
+    ("agreement_ci", ci), ("agreement_ci_kinds", Lean.toJson kinds),
     ("engine_diff", get lg ["engine", "diff"]), ("distilled_diff", get lv ["diff"])]
 
 /-- `j` with only the fields `keys` (those there). -/
@@ -166,7 +174,7 @@ the curve (leaves, bits, test agreement) and the levels; per level the rule set 
 reached, rules, text) and its difference.
 -/
 def publishedDistill (d : Json) : Json :=
-  let point (pt : Json) : Json := only pt ["leaves", "rules", "bits", "test", "test_ci", "reached"]
+  let point (pt : Json) : Json := only pt ["leaves", "rules", "bits", "test", "test_ci", "by_kind", "reached"]
   let sec (sec : Json) : Json := Json.mkObj [("samples", get sec ["samples"]),
     ("curve", Json.arr ((arrOf (get sec ["curve"])).map fun pt => only pt ["leaves", "bits", "test"])),
     ("levels", mapObj (get sec ["levels"]) point)]
