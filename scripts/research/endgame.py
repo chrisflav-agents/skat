@@ -27,8 +27,11 @@ driven over the engine protocol. For a declarer strategy the guarantee is its
 value against the defenders' best (team) response; for the defenders, the
 value of the declarer's best response to them. In declarer terms
 
-    omni <= comm <= tmecor <= tme,   tmecor <= dd,
+    omni <= comm <= tmecor <= tme,   omni <= dd,
     guarantee(declarer strategy) <= tmecor <= best response to defenders.
+
+The open-hand value ``dd`` is no bound on ``tmecor``: it removes the
+declarer's uncertainty and the defenders' alike.
 
 Needs numpy and scipy (HiGHS); no network. Run with ``python3 -I``.
 """
@@ -176,7 +179,7 @@ class Position:
     completed tricks as (leader, [c0, c1, c2]) in play order, `leader` the
     seat to lead."""
 
-    def __init__(self, game, declarer, hands, skat, tricks, leader, label=""):
+    def __init__(self, game, declarer, hands, skat, tricks, leader, label="", points=0, dtricks=0, ftricks=0):
         self.rules = Rules(game)
         self.game = game
         self.declarer = declarer
@@ -186,8 +189,8 @@ class Position:
         self.leader = leader
         self.label = label
         r = self.rules
-        self.points = 0  # declarer's card points from the tricks so far
-        self.dtricks = self.ftricks = 0
+        self.points = points  # declarer's card points from the tricks so far
+        self.dtricks, self.ftricks = dtricks, ftricks
         self.played = [0, 0, 0]  # cards each seat played so far
         self.void = [set(), set(), set()]  # groups each seat is known to lack
         for l, cs in self.tricks:
@@ -203,8 +206,14 @@ class Position:
             else:
                 self.ftricks += 1
         n = len(self.tricks)
-        if any(bin(h).count("1") != 10 - n for h in self.hands) or bin(skat).count("1") != 2:
+        sizes = {bin(h).count("1") for h in self.hands}
+        if len(sizes) != 1 or bin(skat).count("1") != 2 or (n and sizes != {10 - n}):
             raise ValueError("hands do not fit the tricks")
+        if self.dtricks + self.ftricks + sizes.pop() != 10:
+            raise ValueError("the tricks so far and the hands do not make ten tricks")
+        parts = self.hands + [skat] + [m for _, cs in self.tricks for m in [mask(cs)]]
+        if bin(mask(c for m in parts for c in cards_of(m))).count("1") != sum(bin(m).count("1") for m in parts):
+            raise ValueError("a card occurs twice")
 
     @staticmethod
     def from_record(rec, cut):
@@ -222,7 +231,7 @@ class Position:
 
     @property
     def left(self):
-        return 10 - len(self.tricks)
+        return bin(self.hands[0]).count("1")
 
     def decided(self):
         """Null games the declarer already lost."""
@@ -669,7 +678,7 @@ def tmecor(game, init=(), tol=1e-7, max_iter=2000, time_limit=120, milp_limit=12
     rL[P.left[P.right == 0]] = w[P.right == 0]
     rR[P.right[P.left == 0]] = w[P.left == 0]
     rL[0] = rR[0] = 1.0
-    tme = tme_upper(game, [(rL, rR)] + list(init))
+    tme, profile = tme_upper(game, [(rL, rR)] + list(init))
     upper = tme
     out = {"relaxed": relaxed_value, "tme_upper": tme, "iterations": 0, "columns": 0, "milps": 0}
     close = lambda: upper - lower <= tol * max(1.0, abs(upper))
@@ -678,7 +687,7 @@ def tmecor(game, init=(), tol=1e-7, max_iter=2000, time_limit=120, milp_limit=12
         return out
 
     F, f = game.D.constraints()
-    cols = []  # (xL, xR, coefficient vector over declarer sequences)
+    cols = []  # (xL, xR, coefficient vector over declarer sequences): mixtures of joint plans
     seen = set()
 
     def add(xL, xR):
@@ -692,9 +701,10 @@ def tmecor(game, init=(), tol=1e-7, max_iter=2000, time_limit=120, milp_limit=12
     def random_plan(sf):
         return sf.pure([int(rng.integers(len(cs))) for cs in sf.cards])
 
+    # the uncorrelated profile is a column too (a mixture of joint plans), the others are pure
+    add(*profile)
     for xL, xR in init:
-        if not np.any((xL > 0) & (xL < 1)) and not np.any((xR > 0) & (xR < 1)):
-            add(xL, xR)
+        add(xL, xR)
     br, xL, xR, ok = team_best(game, y_rel, time_limit=milp_limit)
     if ok:
         lower = max(lower, br)
@@ -702,6 +712,7 @@ def tmecor(game, init=(), tol=1e-7, max_iter=2000, time_limit=120, milp_limit=12
     milps = 1
     stable = None  # the declarer plan of the last exact pricing, for smoothing
     it = 0
+    stall, last = 0, math.inf
     for it in range(max_iter):
         J = len(cols)
         C = np.column_stack([c for _, _, c in cols])
@@ -722,10 +733,15 @@ def tmecor(game, init=(), tol=1e-7, max_iter=2000, time_limit=120, milp_limit=12
         order = np.argsort(-mu)[:3]
         starts = [(cols[j][0], cols[j][1]) for j in order]
         starts += [(random_plan(game.TL), random_plan(game.TR)) for _ in range(2)]
+        stall = stall + 1 if res.fun > last - tol * max(1.0, abs(res.fun)) else 0
+        last = res.fun
         found = False
-        for yy in ([y] if stable is None else [0.5 * (y + stable), y]):
+        # the heuristic columns, unless the master value stopped falling (dual degeneracy)
+        for yy in ([] if stall >= 3 else [y] if stable is None else [0.5 * (y + stable), y]):
             v, xL, xR = team_alternate(game, yy, starts)
-            if game.expected(D=yy, L=xL, R=xR) < res.fun - tol * max(1.0, abs(res.fun)) and add(xL, xR):
+            # a heuristic column must close a tenth of the gap, else the exact pricing runs
+            gain = max(0.1 * (res.fun - lower), tol * max(1.0, abs(res.fun)))
+            if game.expected(D=yy, L=xL, R=xR) < res.fun - gain and add(xL, xR):
                 found = True
                 break
         if VERBOSE:
@@ -738,6 +754,7 @@ def tmecor(game, init=(), tol=1e-7, max_iter=2000, time_limit=120, milp_limit=12
         if ok:
             lower = max(lower, br)
         stable = y
+        stall = 0
         if not add(xL, xR) and ok:
             lower = max(lower, res.fun)  # no improving column exists
     out.update(lower=lower, upper=upper, iterations=it + 1, columns=len(cols), milps=milps,
@@ -747,8 +764,9 @@ def tmecor(game, init=(), tol=1e-7, max_iter=2000, time_limit=120, milp_limit=12
 
 def tme_upper(game, starts, rounds=30, tol=1e-9):
     """The declarer's value against the best uncorrelated defender profile found by
-    alternating LPs (an upper bound on the TME value), from several starts."""
-    best = math.inf
+    alternating LPs (an upper bound on the TME value), from several starts.
+    Returns the value and the profile."""
+    best, profile = math.inf, None
     for xL, xR in starts:
         v = declarer_best(game, L=xL, R=xR)
         for _ in range(rounds):
@@ -761,8 +779,9 @@ def tme_upper(game, starts, rounds=30, tol=1e-9):
             v = min(v, v2)
             if done:
                 break
-        best = min(best, v)
-    return best
+        if v < best:
+            best, profile = v, (xL, xR)
+    return best, profile
 
 
 # --- strategies --------------------------------------------------------------
@@ -811,7 +830,7 @@ class House:
     def card(self, pos, seat, hand0, skat, hist, seed):
         """The house agent's card for `seat` holding `hand0` at the start of the endgame
         after the endgame cards `hist` (skat: the declarer's skat, if it knows it)."""
-        key = (seat, hand0, skat, hist, seed)
+        key = (pos.label, pos.game, tuple(map(tuple, map(lambda t: t[1], pos.tricks))), seat, hand0, skat, hist, seed)
         if key in self.memo:
             return self.memo[key]
         r = pos.rules
@@ -873,6 +892,8 @@ def house_plans(game, house, seeds):
             counts = [0] * len(sf.cards[i])
             for s in seeds:
                 c = house.card(pos, seat, hand0, skat, hist, s)
+                if c not in sf.cards[i]:
+                    raise RuntimeError(f"house agent: illegal card {name(c)} in {pos.label}")
                 counts[sf.cards[i].index(c)] += 1
             probs.append([n / len(seeds) for n in counts])
         plans[role] = sf.behavioural(probs)
@@ -897,7 +918,7 @@ def analyse(pos, utility="points", skat_public=False, max_worlds=None, house=Non
     out["relaxed"] = sol["relaxed"]
     out["tme_upper"] = sol["tme_upper"]
     out["tmecor_lower"], out["tmecor_upper"] = sol["lower"], sol["upper"]
-    out["exact"] = sol["upper"] - sol["lower"] <= 1e-6 * max(1.0, abs(sol["upper"]))
+    out["exact"] = bool(sol["upper"] - sol["lower"] <= 1e-6 * max(1.0, abs(sol["upper"])))
     out["tmecor"] = sol["upper"] if out["exact"] else None
     for k in ("columns", "iterations", "milps"):
         out[k] = sol[k]
@@ -951,8 +972,8 @@ def cmd_solve(a):
         r = analyse(pos, a.utility, a.skat_public, a.max_worlds, house, seeds, time_limit=a.time_limit)
         out.write(json.dumps(r) + "\n")
         out.flush()
-        print(f"{r['position']} {r['game']} worlds={r['worlds']} dd={r['dd']:.3f} tmecor={r['tmecor']:.3f} "
-              f"({r['seconds']}s)", file=sys.stderr)
+        print(f"{r['position']} {r['game']} worlds={r['worlds']} dd={r['dd']:.3f} "
+              f"tmecor=[{r['tmecor_lower']:.3f}, {r['tmecor_upper']:.3f}] ({r['seconds']}s)", file=sys.stderr)
     if house is not None:
         house.close()
 
