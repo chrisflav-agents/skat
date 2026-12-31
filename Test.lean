@@ -2413,6 +2413,14 @@ def testFrontier : TestM Unit := do
   let res1 ← League.Frontier.searchBudget counted v "play" tinyBits #[("start", parse! "(play (default legal))")] params2
   let n1 ← calls.get
   check "frontier: every match played is counted once" (res1.any fun r => r.evaluations == n1) s!"{res1.map (·.evaluations)} {n1}"
+  -- the chart: a point beaten on the fresh deals by one with fewer bits is greyed, not on the line
+  let bj (budget bits : Nat) (m : Float) : Lean.Json := Lean.Json.mkObj [("budget", Lean.toJson budget), ("bits", Lean.toJson bits),
+    ("fresh", Lean.Json.mkObj [("mean", Lean.toJson m), ("stderr", Lean.toJson (1.0 : Float))])]
+  let synth := Lean.Json.mkObj [("frontier", Lean.Json.mkObj [("leagues", Lean.Json.mkObj [("play", Lean.Json.mkObj [
+    ("budgets", Lean.Json.arr #[bj 8 8 (-9.0), bj 16 12 (-5.0), bj 32 30 (-6.0), bj 64 12 (-5.0)])])])])]
+  let pts := League.Site.searchedOf synth "play"
+  check "frontier: dominated points are marked, repeats are one point"
+    (pts.map (·.dominated) == #[false, false, true] && pts.map (·.budget) == #["8", "16", "32"]) s!"{pts.map (·.dominated)} {pts.map (·.budget)}"
   -- a tiny search: deterministic, its rule sets parse with the bits it reports
   let marks := classics.filter (·.1 == "rules-minimal")
   let files ← IO.mkRef (#[] : Array (String × String))
