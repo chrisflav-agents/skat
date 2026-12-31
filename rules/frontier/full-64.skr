@@ -1,0 +1,7 @@
+; author: skat-league frontier
+; source: the strongest rule set found within 64 bits of the full league (seed 1, from the induced (play rules within 1/4) seed): -14.18 ± 2.12 per seat-game against the house agent on 96 fresh deals
+(game
+  (default pass))
+(play
+  (when suit-game (richest (minus legal jacks)))
+  (default legal))

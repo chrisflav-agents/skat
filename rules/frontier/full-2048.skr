@@ -1,0 +1,20 @@
+; author: skat-league frontier
+; source: the strongest rule set found within 2048 bits of the full league (seed 1, from the rules-club-player seed): -3.82 ± 3.12 per seat-game against the house agent on 96 fresh deals
+(game
+  (when (and (>= (count (and hand jacks)) 3) (>= (count (and hand aces)) 2)) grand)
+  (when (and (>= (count (and hand trumps)) 5) (>= (count (and hand (or jacks aces))) 3)) long-suit)
+  (default pass))
+(discard
+  (when (>= (count (and hand aces)) 3) (minus hand trumps))
+  (default (highest (shortest hand))))
+(play
+  (when null-game (lowest legal))
+  (when (and declarer leading (any (and hand trumps masters)) (any (and out trumps))) (highest (and hand trumps)))
+  (when (and declarer leading (>= (count (and out trumps)) 2) (>= (count (and hand trumps)) 2)) (highest (and hand trumps)))
+  (when leading (richest (minus (and hand masters) trumps)))
+  (when leading (lowest (longest (minus hand (or trumps declarer-void)))))
+  (when partner-winning (richest (minus legal jacks)))
+  (when last (lowest (and legal beats)))
+  (when (any (and legal beats masters)) (lowest (and legal beats masters)))
+  (when (>= (points trick) 10) (lowest (and legal beats)))
+  (default (poorest legal)))
