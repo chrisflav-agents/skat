@@ -967,6 +967,13 @@ def cmd_solve(a):
             recs += [json.loads(l) for l in f if l.strip()]
     k, n = (int(x) for x in a.shard.split("/"))
     out = open(a.out, "a") if a.out else sys.stdout
+    started = set()
+    marks = None
+    if a.out:
+        if os.path.exists(a.out + ".started"):
+            with open(a.out + ".started") as f:
+                started = {l.strip() for l in f} - {f"{p} {sk} {u}" for p, u, sk in done}
+        marks = open(a.out + ".started", "a")
     count = 0
     for i, rec in enumerate(recs):
         if i % n != k:
@@ -994,9 +1001,27 @@ def cmd_solve(a):
                 out.flush()
                 continue
             del g
-        r = analyse(pos, a.utility, a.skat_public, a.max_worlds, house, seeds, time_limit=a.time_limit)
+        # a position that killed an earlier run (e.g. out of memory) is recorded as failed
+        key = pos.label + " " + ("public" if a.skat_public else "hidden") + " " + util
+        if key in started:
+            r = {"position": pos.label, "game": pos.game, "left": pos.left, "utility": util,
+                 "skat": "public" if a.skat_public else "hidden", "failed": "the run stopped on it"}
+        else:
+            if marks is not None:
+                marks.write(key + "\n")
+                marks.flush()
+            try:
+                r = analyse(pos, a.utility, a.skat_public, a.max_worlds, house, seeds, time_limit=a.time_limit)
+            except (MemoryError, RuntimeError) as e:
+                if house is not None and house.proc.poll() is not None:
+                    raise
+                r = {"position": pos.label, "game": pos.game, "left": pos.left, "utility": util,
+                     "skat": "public" if a.skat_public else "hidden", "failed": str(e)[:200]}
         out.write(json.dumps(r) + "\n")
         out.flush()
+        if "failed" in r:
+            print(f"{r['position']} failed: {r['failed']}", file=sys.stderr)
+            continue
         print(f"{r['position']} {r['game']} worlds={r['worlds']} dd={r['dd']:.3f} "
               f"tmecor=[{r['tmecor_lower']:.3f}, {r['tmecor_upper']:.3f}] ({r['seconds']}s)", file=sys.stderr)
     if house is not None:
@@ -1024,9 +1049,12 @@ def cmd_table(a):
         with open(fn) as f:
             rows += [json.loads(l) for l in f if l.strip()]
     skipped = [r for r in rows if "skipped" in r]
-    rows = [r for r in rows if "skipped" not in r]
+    failed = [r for r in rows if "failed" in r]
+    rows = [r for r in rows if "skipped" not in r and "failed" not in r]
     if skipped:
         print(f"skipped (more terminals than the limit): {len(skipped)} positions\n")
+    if failed:
+        print(f"failed (out of memory or time): {len(failed)} positions\n")
     for r in rows:
         r["tmecor_value"] = tmecor_of(r)
     groups = {}
