@@ -38,7 +38,7 @@ rev = "c3ce10fbe4910dc16c6a590c0b0be67b4d947229"
 [[submission]]
 name = "skat-ai"
 repo = "https://github.com/chrisflav/skat-ai"
-rev = "1c1334e854dcd984812c02969896a4fad052c4ec"
+rev = "c89779f45276ebc6a92d0df250a1173a6f2fd1e9"
 
 # Rule sets (docs/rules.md): interpreted by the referee, no container.
 
