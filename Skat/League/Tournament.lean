@@ -653,7 +653,7 @@ def merge (shards : Array Json) (records : Bool := false) (distill : Json := .nu
     ("tournament", Json.mkObj [("boot", Lean.toJson s.boot), ("leagues", Json.mkObj leagues),
       ("open_seconds", Lean.toJson (round2 ((outs.filter (·.job.league == "open")).foldl
         (fun acc o => max acc o.seconds) 0.0)))])] ++ games ++
-    (if distill == .null then [] else [("distill", distill)]))
+    (if distill == .null then [] else [("distill", Complexity.publishedDistill distill)]))
 
 /-! ## Planning -/
 

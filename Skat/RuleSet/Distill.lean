@@ -234,11 +234,14 @@ def wilson (a n : Nat) : Float × Float :=
   (max 0.0 (c - h), min 1.0 (c + h))
 
 /-- The 95% interval of the agreement of a rule list on `on`: the lowest of the bounds of its
-kinds (the agreement is their lowest share). -/
-def intervalOf {α : Type} (p : Problem α) (agreeing : Counts) (on : Split := .test) : Float × Float :=
-  (ratios p agreeing on).foldl (fun (lo, hi) x => match x with
-    | some (a, n) => let (l, h) := wilson a n; (min lo l, min hi h)
-    | none => (lo, hi)) (1.0, 1.0)
+kinds (the agreement is their lowest share); `none` without samples of any kind (a section the
+engine never decided), where there is no agreement to bound. -/
+def intervalOf {α : Type} (p : Problem α) (agreeing : Counts) (on : Split := .test) : Option (Float × Float) :=
+  (ratios p agreeing on).foldl (fun acc x => match x with
+    | some (a, n) =>
+      let (l, h) := wilson a n
+      some (match acc with | some (lo, hi) => (min lo l, min hi h) | none => (l, h))
+    | none => acc) none
 
 /-- The lowest share of a kind of decision on the training deals (1 without samples). -/
 def weakestTrainShare {α : Type} (p : Problem α) (agreeing : Counts) : Float := Id.run do

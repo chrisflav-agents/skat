@@ -99,10 +99,12 @@ private def fallbackDiscard (twelve : CardSet) : CardSet :=
 
 /--
 The card play of a game: `hands` after the skat, `skat` the cards put away (or the untouched
-skat of a hand game) and `history` the auction as the agents saw it.
+skat of a hand game) and `history` the auction as the agents saw it. `watch` sees the state
+and the view of every decision before the agent makes it.
 -/
 def playCards (agents : Vector Agent 3) (contract : Contract) (declarer : Seat) (bid : Nat)
-    (hands : Vector CardSet 3) (skat : CardSet) (history : Vector Nat 3) (log : Log := none) :
+    (hands : Vector CardSet 3) (skat : CardSet) (history : Vector Nat 3) (log : Log := none)
+    (watch : PlayState → PlayView → IO Unit := fun _ _ => pure ()) :
     IO PlayState := do
   let mut state := PlayState.init contract declarer hands skat
   while !state.isOver do
@@ -114,6 +116,7 @@ def playCards (agents : Vector Agent 3) (contract : Contract) (declarer : Seat) 
         openHand := if contract.ouvert then some state.hands[declarer] else none
         auction := history }
     let legal := state.legalMoves
+    watch state pv
     let c ← agents[seat].play pv
     let c ← if legal.contains c then pure c else do
       IO.eprintln s!"{agents[seat].name} played illegal card {c}; using {legal.min}"

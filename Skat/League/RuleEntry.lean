@@ -40,11 +40,12 @@ def timed {α : Type} (stats : Stats) (ty : String) (act : IO α) : IO α := do
 /--
 The agents of a rule set for a league: it bids with `bidding` and plays the
 cards with `play`, the house agent of the seat does the rest. Decisions that
-run out of steps go to `tally` as invalid answers.
+run out of steps go to `tally` as invalid answers. `houseOf` makes the house agent
+of the seat.
 -/
 def rulesFactory (name : String) (rs : RuleSet.RuleSet) (stats : Stats) (tally : Tally)
-    (bidding play : Bool) : AgentFactory := fun seed => do
-  let house ← AI.houseAgent seed
+    (bidding play : Bool) (houseOf : AgentFactory := AI.houseAgent) : AgentFactory := fun seed => do
+  let house ← houseOf seed
   let rs := { rs with game := if bidding then rs.game else none
                       hand := if bidding then rs.hand else none
                       discard := if bidding then rs.discard else none

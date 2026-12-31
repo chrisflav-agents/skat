@@ -41,13 +41,21 @@ open Skat.RuleSet Skat.RuleSet.Distill
 games). -/
 def levels : Array Float := #[0.9, 0.95]
 
+/-- The most leaves of a tree `--max-leaves` takes: the bound of rules of a rule list
+(`RuleSet.Limits`). -/
+def maxLeavesBound : Nat := ({} : Skat.RuleSet.Limits).maxRules
+
 def levelKey (q : Float) : String := toString (q * 100.0).round.toUInt64
 
 structure Settings where
   leagues : Array String := #["play", "bidding", "full"]
   games : Array String := #["suit", "grand", "null"]
-  /-- Deals per league: per game pattern in the play league, in total in the others. -/
-  deals : Array (String × Nat) := #[("play", 8), ("bidding", 24), ("full", 24)]
+  /-- Deals per league: per game pattern in the play league, in total in the others. The bidding
+  and full leagues have one hand game and discard decision per game won in the auction, so they
+  get more deals: 48 cost an engine about as long as the play league's 8 per pattern take with
+  its many card decisions (a few minutes with 4 deals at a time); twice the 24 of before narrow
+  the intervals of those sections by about √2. -/
+  deals : Array (String × Nat) := #[("play", 8), ("bidding", 48), ("full", 48)]
   seed : Nat := 1
   parallel : Nat := 1
   /-- Every `heldOut`-th deal is held out; of those, every other is of the test, the rest
@@ -199,16 +207,18 @@ def Fit.reached {α : Type} (f : Fit α) (k : Nat) : Bool := (f.chosen[k]!).any 
 
 /-- A point: its size, and its agreement on the training deals (`train`), on the validation
 deals that choose the point of a level (`valid`) and on the test deals (`test`, with its 95%
-interval `test_ci`; by kind of decision in `by_kind`). -/
+interval `test_ci`, `null` for a section without decisions; by kind of decision in `by_kind`). -/
 def pointJson {α : Type} (p : Problem α) (pt : Distill.Point) : Json :=
   let byKind : List (String × Json) := if p.kinds.size ≤ 1 then [] else
     [("by_kind", Json.mkObj ((p.kinds.zip (shares p pt.agreeing .test)).toList.map fun (k, x) =>
       (k, match x with | some a => Lean.toJson (round4 a) | none => .null)))]
-  let (lo, hi) := intervalOf p pt.agreeing .test
+  let ci : Json := match intervalOf p pt.agreeing .test with
+    | some (lo, hi) => Lean.toJson #[round4 lo, round4 hi]
+    | none => .null
   Json.mkObj ([("leaves", Lean.toJson pt.leaves), ("rules", Lean.toJson pt.rules), ("bits", Lean.toJson pt.bits),
     ("train", Lean.toJson (round4 (pt.trainShare p))), ("valid", Lean.toJson (round4 (pt.agreement p))),
     ("test", Lean.toJson (round4 (pt.testAgreement p))),
-    ("test_ci", Lean.toJson #[round4 lo, round4 hi])] ++ byKind)
+    ("test_ci", ci)] ++ byKind)
 
 /-- The fit as JSON; the point of level `k` from `byLevel[k]` if given (a section fitted once
 per level: the curve is that of the primary level). -/
@@ -291,6 +301,14 @@ def skrText (name league : String) (q : Float) (s : Settings) (rs : RuleSet) (re
   (if reached then s!"agreement at least {levelKey q}% on held-out deals\n"
    else s!"agreement {levelKey q}% not reached: the best within {s.fit.maxLeaves} rules per section\n") ++
   rs.render
+
+/-- Text as a cell of a Markdown table that shows it as it is: no markup, no HTML, no line break,
+no end of the cell (for strings of the results, which engines and rule files make). -/
+def mdEsc (s : String) : String :=
+  s.foldl (fun acc c => acc ++ match c with
+    | '<' => "&lt;" | '>' => "&gt;" | '&' => "&amp;" | '\n' | '\r' => " "
+    | '|' | '\\' | '`' | '*' | '_' | '[' | ']' | '#' | '!' | '~' => "\\" ++ c.toString
+    | c => c.toString) ""
 
 def diffJson (res : Json) : Json := (res.getObjValD "diff")
 

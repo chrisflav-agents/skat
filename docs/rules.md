@@ -221,7 +221,7 @@ An engine is a black box speaking the protocol, so its complexity cannot be read
 
 1. **Decisions.** Per league, the engine plays a duplicate match against the house agent on
    fixed deals (those of `skat-league run` for the seed: by default 8 deals per game type in
-   the play league, 24 in the bidding and the full league), and every decision the league asks
+   the play league, 48 in the bidding and the full league), and every decision the league asks
    of it is recorded with what its seat could see, in the terms of the rule language: bids and
    holds (`bid` the value asked about) and the declaration, which the `game` rules make; the
    hand game (`hand`); the two cards put away (`discard`); every card played (`play`). Every
@@ -261,8 +261,14 @@ An engine is a black box speaking the protocol, so its complexity cannot be read
    (shown as "> bits"). Choosing the cheapest of many points that reach `q` favours points that
    are lucky on these deals, so the agreement reported (tables, `test` in the results) is that
    on the test deals, which play no part in the choice, with a 95% Wilson interval (for the
-   `game` rules the lower bounds of both kinds; `test_ci`). A kind without decisions on the test
-   deals is measured on the validation deals instead, one without those on the training deals. The bidding and full leagues have
+   `game` rules the lower bounds of both kinds; `test_ci`, `null` for a section without
+   decisions). A kind without decisions on the test
+   deals is measured on the validation deals instead, one without those on the training deals.
+   The agreement of an engine in a league (`agreement` of `behavioural` in the complexity block)
+   is the lowest of its sections, and its band `agreement_ci` is `[min loᵢ, min hiᵢ]` of the
+   sections' intervals `[loᵢ, hiᵢ]`: if each of the `k` intervals holds its section's agreement,
+   the band holds the lowest one, so it does with probability at least `1 − 0.05 k` (a union
+   bound; not an exact 95% interval). The bidding and full leagues have
    few decisions of the hand game and discard (one each per game won in the auction), so their
    intervals are wide; `--deals-bidding` and `--deals-full` narrow them. The
    engine's **behavioural complexity** in the league is the bits of the rule set made of these
@@ -326,6 +332,89 @@ What the measure is, and is not:
   distilled rule set would see: the game its own `game` rules choose. Where those differ from
   the engine's game, the engine's hand game or discard may be hard to imitate; a distilled rule
   set that plays worse than the engine shows what the imitation misses.
+
+## The searched frontier
+
+The complexity charts plot the rule sets someone submitted; `skat-league frontier` searches the
+rule language for the frontier itself (`Skat/League/Frontier.lean`, `Skat/RuleSet/Search.lean`):
+for a ladder of **budgets** of bits per league (by default 8, 16, ..., 1024 bits in the play and
+the bidding league and 16, ..., 2048 in the full league), the strongest rule set the league
+charges at most that many bits for (`RuleSet.leagueBits`). The rule set of every budget is a
+rule file, [`rules/frontier/LEAGUE-BUDGET.skr`](../rules/frontier), with its strength in its
+header; [`rules/frontier/frontier.json`](../rules/frontier/frontier.json) has the results,
+which the site draws as a line in the complexity chart of each league.
+
+1. **Teachers.** Decisions labelled with a good action, on teacher deals of seeds of their
+   own. The card play: games of the play league's set-ups (16 deals per game type by default)
+   that the house agent plays against itself; at every decision with a choice the open-hand
+   solver, which knows every hand, labels the cards of the best value for the seat's side (the
+   declarer's card points with perfect play, or whether the null game is won). The bidding,
+   hand game, discard and declaration: the house agent's decisions in the bidding league
+   (48 deals), as `distill` records an engine's: there is no solver for the auction.
+2. **Induction.** Decision trees grown on the labelled decisions, as `distill` grows them, but
+   against the teacher's good actions instead of an engine's own (a card play rule agrees if it
+   plays one of the best cards): every tree is a rule list with exact bits, and so is every
+   default alone. For a budget, the **seeds** of the search are the induced rule lists that
+   agree best with the teacher on the validation deals within the budget (in the bidding and
+   full leagues with the bits shared between the sections in a few ways: the `game` rules
+   within all or half of them, the `play` rules within a quarter, half or three quarters), the
+   classic rule sets of [`rules/`](../rules) restricted to the league's sections where they fit,
+   and the best rule set of the budget below.
+3. **Search.** From the seed that scores best, a local search: every generation (24 by
+   default) a few mutants (4) within the budget, each scored by its duplicate match against
+   the house agent on the training deals (24 per game type in the play league, 48 in the
+   others); the best replaces the current rule set if it is better by more than one standard
+   error of their paired difference (deal by deal: only the deals where the two decide
+   differently count; `--significance`), so that the search does not chase the luck of a few
+   deals, or if it decides the same on every deal with no more bits. A mutation adds a rule of the vocabulary of the induction (or a whole rule of the
+   induced trees), removes or swaps rules, replaces, extends, shortens or negates a condition,
+   replaces an action or the default, changes a constant by 1 or 2, or adds or drops the
+   `hand` and `discard` sections; up to four at a time. At the end, rules, parts of conditions
+   and optional sections that do not lower the score are dropped.
+4. **Evaluation.** The rule set of every budget, and the classic rule sets as landmarks, play
+   the league on **fresh deals** (32 per game type, 96), which play no part in the search: their
+   difference to the house agent per seat-game there, with its standard error, is the strength
+   the site shows. The training score is optimistic: the search chose the rule set for it.
+
+Everything is deterministic given `--seed`: the deals, the house agent, the solver, the trees
+and the mutations (drawn from a generator seeded by the seed, the league and the budget); the
+matches played at the same time do not change their results. The runtime is bounded by the
+deals, the budgets, the generations and the mutants per generation, not by a clock; the results
+are written after every budget. A match against the house agent plays the same views of it
+many times over (a mutant changes only some decisions), so its card play is remembered
+(`AI.memoHouseAgent`, keyed by its view and the state of its generator, which is all it
+depends on): the same games at a fraction of the time.
+
+```sh
+.lake/build/bin/skat-league frontier --parallel 4          # all leagues, into rules/frontier
+.lake/build/bin/skat-league frontier --leagues play --budgets-play 16,64,256 --generations 8 \
+  --out /tmp/frontier
+```
+
+`frontier` runs no submission: only rule sets, which the referee interprets, and the house
+agent. `--rules FILE` replaces the landmarks; `--deals-LEAGUE`, `--fresh-deals-LEAGUE`,
+`--teacher-deals-play`, `--teacher-deals-bidding`, `--budgets-LEAGUE`, `--generations`,
+`--children` and `--significance` set the effort. `merge --frontier FILE` puts the results into those of a
+tournament, after checking every rule set: it must parse within the bounds below, enter its
+league and have the bits the results say, within its budget; what fails is left out.
+
+What the searched frontier is, and is not:
+
+* A **lower bound** of the true frontier, within the language: a local search ends in a local
+  optimum, and a budget's rule set is only as good as the search found. A submitted rule set
+  above the line is a better rule of thumb than the search found for its bits.
+* Within the **vocabulary of the search**: the conditions and actions it draws are those of the
+  induction (see the table above) and their constants, not every expression of the language.
+  The yardstick is the code of the language; the vocabulary decides what the search can find.
+* Measured on **samples**: the training deals decide the search, so the rule set of a budget
+  is chosen among many for a small advantage there that partly does not carry over (the
+  training score is above the fresh one). The fresh deals measure it without that bias, with
+  a standard error of a few points per seat-game; neighbouring budgets within two standard
+  errors are not told apart, and the line need not rise everywhere. The teachers are samples
+  too: a few hundred decisions per section.
+* Against the **house agent**: the score is the difference of a duplicate match against it,
+  like the ratings, but on other deals, so the line compares with the classic landmarks on the
+  same fresh deals exactly and with the ratings of the tournament only roughly.
 
 ## Bounds
 

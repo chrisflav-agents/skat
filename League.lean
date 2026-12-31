@@ -3,6 +3,7 @@ import Skat.League.Tournament
 import Skat.League.CrossPlay
 import Skat.League.Play
 import Skat.League.Distill
+import Skat.League.Frontier
 
 open Lean (Json)
 open Skat Skat.League Skat.Protocol
@@ -66,6 +67,17 @@ structure Options where
   house : Bool := true
   /-- `merge`, `tournament`: the results of `distill` to put into the results. -/
   distill : Option String := none
+  /-- `frontier`: budgets, fresh and teacher deals per league, generations and mutants per
+  generation of the search, and where the rule sets go. -/
+  budgets : Array (String × Array Nat) := #[]
+  freshDeals : Array (String × Nat) := #[]
+  teacherDeals : Array (String × Nat) := #[]
+  generations : Option Nat := none
+  children : Option Nat := none
+  significance : Option Float := none
+  out : Option String := none
+  /-- `merge`: the results of `frontier` to put into the results. -/
+  frontier : Option String := none
 deriving Inhabited
 
 /-- Are the submissions run in containers? -/
@@ -95,6 +107,8 @@ commands:
   distill       the behavioural complexity of every engine (the registry, or --path / --rules,
                 and the house agent): the smallest rule set that imitates its decisions
                 (see docs/rules.md); writes the distilled rule sets with --skr DIR
+  frontier      search the rule language for the strongest rule set within each of a ladder of
+                budgets of bits per league (see docs/rules.md); writes them to --out DIR
   rules         check rule files (FILE ...) and print their complexity: rules, nodes,
                 bits of their code (all, and those of the play and the bidding league),
                 gzip-compressed bytes (see docs/rules.md); --canonical
@@ -170,14 +184,39 @@ crossplay (also --games, --seed, --parallel, --boot, --json, --markdown):
 
 distill (also --leagues, --games, --seed, --parallel, --json, --markdown, the sandbox options):
   --deals N          deals per game pattern (play) or in total (bidding, full) of the
-                     engine against the house agent (default 8 per pattern, 24)
+                     engine against the house agent (default 8 per pattern, 48)
   --deals-play N, --deals-bidding N, --deals-full N   the same for one league
-  --max-leaves N     most rules per section of a distilled rule set (default 32)
+  --max-leaves N     most rules per section of a distilled rule set (default 32, at most 256)
   --max-positions N  most decisions per section and league (default 4000)
   --skr DIR          write the distilled rule sets to DIR/ENGINE-LEAGUE-qLEVEL.skr
   --no-replay        do not play the distilled rule sets
   --no-house         leave out the house agent
   merge and tournament take --distill FILE: its results go into the complexity of the leagues
+
+frontier (also --leagues, --games, --seed, --parallel, --json, --markdown, --max-leaves,
+--max-positions); runs no submission, only rule sets and the house agent:
+  --deals N          training deals per game pattern (play) or in total (bidding, full) of the
+                     matches that score the search (default 24 per pattern, 48)
+  --deals-play N, --deals-bidding N, --deals-full N   the same for one league
+  --fresh-deals-play N, --fresh-deals-bidding N, --fresh-deals-full N   deals of the final
+                     evaluation, of their own seeds (default 32 per pattern, 96)
+  --teacher-deals-play N, --teacher-deals-bidding N   deals of the solver-labelled card play
+                     (per pattern, default 16) and of the house agent's bidding (default 48)
+  --budgets-play L, --budgets-bidding L, --budgets-full L   budgets in bits, comma separated
+                     (default 8,16,...,1024 in the play and bidding leagues, 16,...,2048 in full)
+  --generations N    generations of the search per budget (default 24)
+  --children N       mutants per generation (default 4)
+  --significance X   a mutant replaces the current rule set if it is better by more than X
+                     standard errors of their paired difference on the training deals (default 1)
+  --rules FILE       a landmark: a seed of every budget it fits and evaluated on the fresh
+                     deals (repeatable; default the classics rules/minimal.skr, rules/trump-out.skr,
+                     rules/classic.skr, rules/club-player.skr)
+  --out DIR          the rule sets as DIR/LEAGUE-BUDGET.skr and the results as
+                     DIR/frontier.json unless --json (default rules/frontier)
+  merge and tournament take --frontier FILE: its results, checked (every rule set must parse,
+                     enter its league and have the bits it says within its budget; what does
+                     not is left out, and a file that is not such results is), go into the
+                     results and the site
 
 play:
   --engine SPEC      an engine: a registry name, path:DIR, rules:FILE or builtin:house (repeatable, at most
@@ -290,9 +329,22 @@ def parseOptions : List String → Options → Except String Options
       | "--open-seconds" => do pure { o with planOpts.openSeconds := ← flt }
       | "--max-shards" => do pure { o with planOpts.maxShards := max 1 (← num) }
       | "--skr" => pure { o with skr := some value }
-      | "--max-leaves" => do pure { o with maxLeaves := max 1 (← num) }
+      | "--max-leaves" => do pure { o with maxLeaves := min Distill.maxLeavesBound (max 1 (← num)) }
       | "--max-positions" => do pure { o with maxPositions := max 1 (← num) }
       | "--distill" => pure { o with distill := some value }
+      | "--frontier" => pure { o with frontier := some value }
+      | "--out" => pure { o with out := some value }
+      | "--generations" => do pure { o with generations := some (← num) }
+      | "--children" => do pure { o with children := some (max 1 (← num)) }
+      | "--significance" => do pure { o with significance := some (← flt) }
+      | "--budgets-play" | "--budgets-bidding" | "--budgets-full" =>
+        let bs := (splitList value).filterMap (·.toNat?)
+        if bs.isEmpty || bs.size != (splitList value).size then .error s!"{flag} expects numbers, comma separated"
+        else pure { o with budgets := o.budgets.push (((flag.drop 10).toString), bs) }
+      | "--fresh-deals-play" | "--fresh-deals-bidding" | "--fresh-deals-full" => do
+        pure { o with freshDeals := o.freshDeals.push (((flag.drop 14).toString), ← num) }
+      | "--teacher-deals-play" | "--teacher-deals-bidding" => do
+        pure { o with teacherDeals := o.teacherDeals.push (((flag.drop 16).toString), ← num) }
       | _ => .error s!"unknown option {flag}"
     parseOptions rest o
   | [flag], _ => .error s!"unknown or incomplete option {flag}"
@@ -737,6 +789,22 @@ def tournamentMarkdown (res : Json) : String := Id.run do
              if get r ["pareto_rules"] == Json.bool true then "yes" else ""])
   return out
 
+/-- The largest results of `frontier` that `merge` reads. -/
+def frontierMaxBytes : Nat := 4 * 1024 * 1024
+
+/-- The results of `skat-league frontier` in `f`, checked (`Frontier.checked`): only rule sets
+that parse, enter their league and have the bits they say, within their budget. -/
+def readFrontier (f : String) : IO (Except String Json) := do
+  try
+    let size := (← System.FilePath.metadata f).byteSize
+    if size > frontierMaxBytes.toUInt64 then return .error s!"{size} bytes, at most {frontierMaxBytes}"
+    match Json.parse (← IO.FS.readFile f) with
+    | .error e => return .error e
+    | .ok j => match Frontier.checked j with
+      | some fr => return .ok fr
+      | none => return .error "not the results of skat-league frontier"
+  catch e => return .error (toString e)
+
 def mergeAndWrite (o : Options) (shards : Array Json) : IO UInt32 := do
   let distill ← match o.distill with
     | some f => IO.ofExcept (Json.parse (← IO.FS.readFile f))
@@ -746,6 +814,12 @@ def mergeAndWrite (o : Options) (shards : Array Json) : IO UInt32 := do
   let res ← match Tournament.merge shards o.gameRecords distill with
     | .ok r => pure r
     | .error e => throw (IO.userError s!"merge: {e}")
+  let res ← match o.frontier with
+    | some f => do
+      match ← readFrontier f with
+      | .ok fr => pure (res.setObjVal! "frontier" fr)
+      | .error e => IO.eprintln s!"merge: leaving out the frontier of {f}: {e}"; pure res
+    | none => pure res
   if let some f := o.json then IO.FS.writeFile f (res.pretty ++ "\n")
   let c := get res ["config"]
   let strs (k : String) : Array String := match get c [k] with
@@ -1106,7 +1180,8 @@ def distillMarkdown (res : Json) : String := Id.run do
       rows := rows.push ([name, l] ++ bits ++ [agree, d (get lg ["engine", "diff"]), d (get lg ["levels", primary, "diff"])])
   let header := ["Engine", "League"] ++ Distill.levels.toList.map (fun q => s!"Bits at {Distill.levelKey q}%") ++
     [s!"Agreement at {primary}% (test deals, 95% interval)", "Engine Δ/game", "Distilled Δ/game"]
-  return "## Behavioural complexity\n\n" ++ table header rows
+  -- the step summary of the distill job shows it: every cell as text
+  return "## Behavioural complexity\n\n" ++ table header (rows.map (·.map Distill.mdEsc))
 
 /-- `distill`: the behavioural complexity of the engines (`Skat.League.Distill`). -/
 def distillCmd (o : Options) : IO UInt32 := do
@@ -1176,6 +1251,65 @@ def distillCmd (o : Options) : IO UInt32 := do
   let res := resultsOf out
   write out
   let md := distillMarkdown res ++ "\n"
+  if let some f := o.markdown then IO.FS.writeFile f md
+  IO.println md
+  return 0
+
+/-! ## The searched frontier -/
+
+/-- The classic rule sets: the landmarks of `frontier` without `--rules`. -/
+def classicRules : Array String :=
+  #["rules/minimal.skr", "rules/trump-out.skr", "rules/classic.skr", "rules/club-player.skr"]
+
+/-- `frontier`: the strongest rule sets within budgets of bits (`Skat.League.Frontier`). -/
+def frontierCmd (o : Options) : IO UInt32 := do
+  let leagues := o.cfg.leagues.filter (· != "open")
+  for l in leagues do
+    if !Tournament.matchLeagues.contains l then throw (IO.userError s!"unknown league {l}")
+  let base : Frontier.Settings := {}
+  let pick (given : Array (String × Nat)) (defaults : Array (String × Nat)) : Array (String × Nat) :=
+    defaults.map fun (l, n) => (l, ((given.find? (·.1 == l)).map (·.2)).getD n)
+  let deals := base.deals.map fun (l, n) =>
+    (l, ((o.leagueDeals.find? (·.1 == l)).map (·.2)).getD (if o.dealsSet then o.cfg.deals else n))
+  let budgets := base.budgets.map fun (l, bs) => (l, ((o.budgets.find? (·.1 == l)).map (·.2)).getD bs)
+  let s : Frontier.Settings := { leagues, games := o.cfg.games, budgets, deals
+                                 freshDeals := pick o.freshDeals base.freshDeals
+                                 teacherDeals := pick o.teacherDeals base.teacherDeals
+                                 seed := o.cfg.seed, parallel := o.cfg.parallel
+                                 generations := o.generations.getD base.generations
+                                 children := o.children.getD base.children
+                                 significance := o.significance.getD base.significance
+                                 maxPositions := o.maxPositions, fit := { maxLeaves := o.maxLeaves } }
+  let files := if o.rulesFiles.isEmpty then classicRules else o.rulesFiles
+  let landmarks ← files.mapM fun (f : String) => do
+    let (rs, _) ← loadRuleFile f
+    pure (rulesNameOf f, rs)
+  checkNames (landmarks.map (·.1))
+  let dir := o.out.getD "rules/frontier"
+  IO.FS.createDirAll dir
+  let jsonFile := o.json.getD (System.FilePath.mk dir / "frontier.json").toString
+  let started ← utcNow
+  let commit ← commitOf o
+  let memo ← AI.HouseMemo.new
+  let resultsOf (done : List (String × Json)) : Json :=
+    Json.mkObj [("kind", Json.str "frontier"), ("protocol", Lean.toJson Protocol.version),
+      ("lean", Json.str Lean.versionString), ("date", Json.str started), ("commit", Json.str commit),
+      ("config", s.json.setObjVal! "landmarks" (Lean.toJson (landmarks.map (·.1)))),
+      ("leagues", Json.mkObj done)]
+  -- write, then rename: a run cut short leaves the last complete file
+  let write (j : Json) : IO Unit := do
+    IO.FS.writeFile s!"{jsonFile}.tmp" (j.pretty ++ "\n")
+    IO.FS.rename s!"{jsonFile}.tmp" jsonFile
+  let mut done : List (String × Json) := []
+  for l in leagues do
+    IO.eprintln s!"== the frontier of the {l} league"
+    let j ← Frontier.searchLeague memo s l landmarks
+      (write := fun f text => IO.FS.writeFile (System.FilePath.mk dir / f) text)
+      (progress := fun j => write (resultsOf (done ++ [(l, j)])))
+    done := done ++ [(l, j)]
+    write (resultsOf done)
+  IO.eprintln s!"house agent: {← memo.hits.get} cards remembered, {← memo.misses.get} searched"
+  let md := Frontier.markdown (resultsOf done)
   if let some f := o.markdown then IO.FS.writeFile f md
   IO.println md
   return 0
@@ -1281,6 +1415,7 @@ def main (args : List String) : IO UInt32 := do
   | "play" => playCmd o
   | "rules" => rulesCmd o
   | "distill" => distillCmd o
+  | "frontier" => frontierCmd o
   | "changed" =>
     let some base := o.base | throw (IO.userError "changed needs --base FILE")
     let read (f : String) : IO (Array Entry) := do

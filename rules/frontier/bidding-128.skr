@@ -1,0 +1,7 @@
+; author: skat-league frontier
+; source: the strongest rule set found within 128 bits of the bidding league (seed 1, from the rules-minimal seed): -1.63 ± 2.08 per seat-game against the house agent on 96 fresh deals
+(game
+  (when (>= (count (and hand trumps)) 6) long-suit)
+  (default pass))
+(discard
+  (default (richest (minus hand (or trumps aces)))))

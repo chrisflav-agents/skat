@@ -9,6 +9,7 @@ import Skat.League.Assets
 import Skat.League.Sandbox
 import Skat.League.Play
 import Skat.League.Distill
+import Skat.League.Frontier
 
 open Skat Skat.Solver
 
@@ -1059,6 +1060,13 @@ def testSite : TestM Unit := do
     let sub := dfile "submissions/rules-classic.html"
     check "site: the distilled rule sets on the submission page" (has sub "id=\"distilled\"" && has sub "<pre class=\"rules\">"
       && has sub "; author: distilled from rules-classic")
+    -- the published results keep only what the site renders: the same pages, a smaller file
+    let slim := Complexity.publishedDistill distill
+    let sfiles := generate "https://github.com/chrisflav/skat" #[{ file := r0.file, json := withDistill slim }] "<p>METHODS</p>"
+    check "site: the published distill results render the same" (sfiles.map (·.1) == dfiles.map (·.1) &&
+      (sfiles.zip dfiles).all fun ((p, a), (_, b)) => p.startsWith "data/" || a == b)
+    check "site: the published distill results are smaller" (slim.compress.length < distill.compress.length)
+      s!"{slim.compress.length} of {distill.compress.length}"
     -- every value of the distill results is escaped, strings where numbers belong too
     match (Except.ok (forgeJson distill) : Except String Lean.Json) with
     | .error err => check "site: a forged distill fixture" false err
@@ -2161,6 +2169,8 @@ def interpreted {α β : Type} [Inhabited α] (p : Problem α) (pts : Array Dist
 def testDistill : TestM Unit := do
   -- sets of rows
   let r := Rows.ofFn 130 (fun i => i % 3 == 0)
+  check "distill: Markdown cells are text" (League.Distill.mdEsc "a|b <script>*x*\n`y` [l](u)" ==
+    "a\\|b &lt;script&gt;\\*x\\* \\`y\\` \\[l\\](u)")
   check "distill: rows" (r.count == 44 && r.get 129 && !r.get 128 && r.toArray.size == 44
     && (r.and (Rows.ofFn 130 (· < 10))).toArray == #[0, 3, 6, 9]) s!"{r.count}"
   check "distill: all rows" ((Rows.ofFn 200 fun _ => true).count == 200)
@@ -2290,6 +2300,153 @@ def testDistill : TestM Unit := do
 
 end Distillation
 
+section Frontier
+open Skat.RuleSet Skat.RuleSet.Distill Skat.RuleSet.Search
+
+/-- The difference of a match without the seconds it took. -/
+def withoutSeconds (j : Lean.Json) : Lean.Json :=
+  match j with
+  | .obj kvs => Lean.Json.mkObj (kvs.toList.filter (·.1 != "seconds"))
+  | j => j
+
+def testFrontier : TestM Unit := do
+  -- mutants fit their budget, are rule language and parse back with their bits
+  let classics ← #["minimal", "trump-out", "classic", "club-player"].mapM fun n => do
+    let (rs, _) ← League.loadRuleFile s!"rules/{n}.skr"
+    pure (s!"rules-{n}", rs)
+  let v : Vocab := {}
+  let mut g := Rng.ofSeed 5
+  let mut ok := true
+  let mut changed := 0
+  let mut bad := ""
+  for l in #["play", "bidding", "full"] do
+    for (_, rs) in classics do
+      let rs := restrictTo rs l
+      let budget := rs.leagueBits l + 40
+      for _ in [0:60] do
+        let (m, g') := mutant v l budget rs g
+        g := g'
+        let some m := m | continue
+        changed := changed + 1
+        let back := parse m.render
+        if !(fits m l budget) || !(back.toOption.any (· == m)) || back.toOption.any (·.leagueBits l != m.leagueBits l) then
+          ok := false
+          bad := m.render
+  check "frontier: mutants fit the budget and parse back" (ok && changed > 500) s!"{changed} {bad}"
+  check "frontier: a budget too small for every mutant" ((mutant v "play" 7 (parse! "(play (default legal))") (Rng.ofSeed 1)).1.isNone)
+  -- constants of conditions
+  let c : Cond := .and [.cmp .ge (.count (.atom .hand)) (.lit 3), .cmp .lt (.atom .bid) (.lit 40)]
+  check "frontier: change a constant" (c.lits == 2 && c.mapLit (· + 1) 1 ==
+    .and [.cmp .ge (.count (.atom .hand)) (.lit 3), .cmp .lt (.atom .bid) (.lit 41)])
+  check "frontier: shrinks drop one rule or condition" ((shrinks "play"
+    (parse! "(play (when (and last declarer) (highest legal)) (default legal))")).map (·.render) ==
+    #["(play\n  (default legal))\n", "(play\n  (when declarer (highest legal))\n  (default legal))\n",
+      "(play\n  (when last (highest legal))\n  (default legal))\n"])
+  -- a synthetic teacher: the decisions of a known small rule set on positions of simple agents
+  let target := parse! "(play (when last (richest (and legal beats))) (default (poorest legal)))"
+  let log ← collectRules (parse! "(play (default legal))") 12 9 false true
+  let ctxs := (League.Distill.sorted (← log.play.get) 4000).map (·.ctx)
+  let tl := target.play.get!
+  let labelled := ctxs.map fun x =>
+    let card := (tl.decide x (x.cardOf x.legal)).getD ((x.lowest x.legal).getD x.legal.min) |>.1
+    ({ ctx := x, good := CardSet.single card } : LabelledPlay)
+  let agreeScore (rs : RuleSet) : IO Float := pure (playAgreement labelled (rs.play.getD { default := .atom .legal }))
+  let tiny := parse! "(play (default (richest legal)))"
+  let tinyBits := tiny.leagueBits "play"
+  -- the search alone finds the best of the smallest budget: a default
+  let tinyLabels := labelled.map fun s =>
+    let x := s.ctx
+    let card := (tiny.play.get!.decide x (x.cardOf x.legal)).getD x.legal.min |>.1
+    { s with good := CardSet.single card }
+  let sc ← League.Frontier.cachedScore fun rs => pure #[playAgreement tinyLabels (rs.play.getD { default := .atom .legal })]
+  match ← League.Frontier.searchBudget sc v "play" tinyBits #[("start", parse! "(play (default legal))")]
+      { generations := 8, children := 4, seed := 3 } with
+  | some r => check "frontier: the search finds a known small rule set" (r.best.score == 1.0 && r.best.rs == tiny &&
+      r.best.bits == tinyBits) s!"{r.best.rs.render} {r.best.score}"
+  | none => check "frontier: the search finds a known small rule set" false
+  -- induction against the teacher, then the search: the target's agreement within its bits
+  let pp := labelledPlayProblem labelled
+  let (_, pts) := League.Frontier.seedPoints pp {} false
+  let budget := target.leagueBits "play"
+  let seeds := (bestWithin pp pts budget).toList.filterMap (fun pt => pt.list.map fun l => ("induced", ({ play := some (l.toRules pp) } : RuleSet)))
+  let sc2 ← League.Frontier.cachedScore fun rs => do return #[← agreeScore rs]
+  let params : League.Frontier.SearchParams := { generations := 4, children := 2 }
+  let found ← League.Frontier.searchBudget sc2 v "play" budget seeds.toArray params
+  let detail := (found.map fun r => s!"{r.best.rs.render} {r.best.score}").getD "none"
+  check "frontier: induced from the teacher, within the target's bits"
+    (found.any fun r => r.best.score ≥ 0.999 && r.best.bits ≤ budget) detail
+  -- the house agent with a memo plays the same games
+  let rs := parse! "(play (when last (richest (and legal beats))) (default (poorest legal)))"
+  let memo ← AI.HouseMemo.new
+  let s : League.Frontier.Settings :=
+    { leagues := #["play"], games := #["suit"], deals := #[("play", 1)]
+      freshDeals := #[("play", 1)], teacherDeals := #[("play", 1)], budgets := #[("play", #[8, 16])]
+      generations := 1, children := 2, parallel := 2 }
+  let plain ← (do
+    let stats ← League.Stats.new
+    let (_, r) ← League.runMatchReport (fun tally b p => League.rulesFactory "x" rs stats tally b p) stats (pure ())
+      (League.rulesHello "x" rs) (s.config "play" 1 7) "play" (quiet := true)
+    pure r.diffs)
+  let cold ← League.Frontier.matchOf memo s "play" rs 1 7
+  let warm ← League.Frontier.matchOf memo s "play" rs 1 7
+  check "frontier: the house agent's memo changes no game" (plain == cold.diffs && plain == warm.diffs &&
+    (← memo.hits.get) > 0) s!"{plain} {cold.diffs} {warm.diffs}"
+  -- a tiny search: deterministic, its rule sets parse with the bits it reports
+  let marks := classics.filter (·.1 == "rules-minimal")
+  let files ← IO.mkRef (#[] : Array (String × String))
+  let a ← League.Frontier.searchLeague (← AI.HouseMemo.new) s "play" marks (write := fun f t => files.modify (·.push (f, t)))
+  let b ← League.Frontier.searchLeague (← AI.HouseMemo.new) { s with parallel := 1 } "play" marks
+  check "frontier: deterministic" (withoutSeconds a == withoutSeconds b)
+  let res := Lean.Json.mkObj [("kind", .str "frontier"), ("leagues", Lean.Json.mkObj [("play", a)])]
+  let budgets := (League.Site.get a ["budgets"]).getArr?.toOption.getD #[]
+  check "frontier: a rule set per budget" (budgets.size == 2 && (← files.get).map (·.1) == #["play-8.skr", "play-16.skr"])
+  check "frontier: the rule sets parse with the bits reported" ((← files.get).all fun (f, t) =>
+    (budgets.find? (League.Site.get · ["file"] == .str f)).any fun bj =>
+      League.Site.get bj ["text"] == .str t && (parse t).toOption.any fun rs =>
+        League.Site.get bj ["bits"] == Lean.toJson (rs.leagueBits "play") &&
+          (rs.leagueBits "play").toFloat ≤ (League.Site.num? (League.Site.get bj ["budget"])).getD 0.0)
+  check "frontier: the header says where it comes from" ((← files.get).all fun (_, t) =>
+    (metadata t).lookup "author" == some "skat-league frontier")
+  match League.Frontier.checked res with
+  | none => check "frontier: the results pass the check" false
+  | some c =>
+    check "frontier: the results pass the check" ((League.Site.get c ["leagues", "play", "budgets"]).getArr?.toOption.map (·.size) == some 2
+      && (League.Site.get c ["leagues", "play", "landmarks"]).getArr?.toOption.map (·.size) == some 1)
+    -- tampered results: the rule sets that do not have the bits they say, or do not parse, are left out
+    let tamper (f : Lean.Json → Lean.Json) : Lean.Json :=
+      res.setObjVal! "leagues" (Lean.Json.mkObj [("play", a.setObjVal! "budgets" (Lean.Json.arr (budgets.map f)))])
+    let kept (j : Lean.Json) : Nat :=
+      ((League.Frontier.checked j).map fun c => ((League.Site.get c ["leagues", "play", "budgets"]).getArr?.toOption.getD #[]).size).getD 99
+    check "frontier: wrong bits are left out" (kept (tamper fun b => b.setObjVal! "bits" (Lean.toJson (3 : Nat))) == 0)
+    check "frontier: a rule set over its budget is left out" (kept (tamper fun b => b.setObjVal! "budget" (Lean.toJson (1 : Nat))) == 0)
+    check "frontier: text that does not parse is left out" (kept (tamper fun b => b.setObjVal! "text" (.str "(play (default nonsense))")) == 0)
+    check "frontier: a rule set of another league is left out" (kept (tamper fun b => b.setObjVal! "text" (.str "(game (default pass))")) == 0)
+    check "frontier: not results of frontier" ((League.Frontier.checked (res.setObjVal! "kind" (.str "distill"))).isNone)
+  -- the site: the searched frontier as a line in the chart of its league, a table, escaped
+  match ← (do pure (Lean.Json.parse (← IO.FS.readFile "tests/site/rules/2026-12-30-rules.json")) : IO _) with
+  | .error err => check "frontier: site fixture" false err
+  | .ok run =>
+    let some fr := League.Frontier.checked res | check "frontier: site fixture" false
+    let evilText := "; author: <script>alert(7)</script>\n(play (default legal))\n"
+    let forged := fr.setObjVal! "leagues" (Lean.Json.mkObj [("play",
+      (League.Site.get fr ["leagues", "play"]).setObjVal! "landmarks" (Lean.Json.arr #[Lean.Json.mkObj [
+        ("name", .str "<b>evil</b>"), ("bits", Lean.toJson (7 : Nat)),
+        ("fresh", Lean.Json.mkObj [("mean", Lean.toJson (1.5 : Float)), ("stderr", Lean.toJson (0.5 : Float)), ("n", Lean.toJson (3 : Nat))])]])
+      |>.setObjVal! "budgets" (Lean.Json.arr ((League.Site.arr (League.Site.get fr ["leagues", "play", "budgets"])).map
+          (·.setObjVal! "text" (.str evilText)))))])
+    let files := League.Site.generate "https://github.com/chrisflav/skat" #[{ file := "r.json", json := run.setObjVal! "frontier" forged }] "<p>M</p>"
+    let page (p : String) : String := ((files.find? (·.1 == p)).map (·.2)).getD ""
+    let cx := page "complexity.html"
+    check "frontier: the searched line in the chart" (has cx "<polyline class=\"searched\"" && has cx "searched frontier (best rule set")
+    check "frontier: the table on the league page" (has (page "leagues/play.html") "Searched frontier" &&
+      has (page "leagues/play.html") "class=\"searched-mark\"")
+    check "frontier: no line in a league without one" (!has (page "leagues/bidding.html") "class=\"searched\"")
+    check "frontier: the site escapes the frontier" (!(files.any fun (_, t) => has t "<script>alert(7)" || has t "<b>evil</b>") &&
+      has cx "&lt;script&gt;alert(7)")
+  check "frontier: Markdown" (((League.Frontier.markdown res).splitOn "| ≤ 8 |").length == 2)
+
+end Frontier
+
 def main : IO UInt32 := do
   let ((), t) ← (do
     testRules
@@ -2315,6 +2472,7 @@ def main : IO UInt32 := do
     testShards
     testPlay
     testRuleSets
-    testDistill).run {}
+    testDistill
+    testFrontier).run {}
   IO.println s!"{t.passed} passed, {t.failed} failed"
   return if t.failed == 0 then 0 else 1
