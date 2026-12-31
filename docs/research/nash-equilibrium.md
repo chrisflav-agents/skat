@@ -6,7 +6,7 @@ at least its optimal value. The short answer: for the whole three-player game th
 two-team zero-sum game. The defenders' information structure decides how it is defined (with or
 without correlation between them), and it can be computed exactly only for the last two or three
 tricks. This report fixes the definitions, measures the size of the game, computes exact
-equilibria of thousands of small endgames cut from real games of the play league, and checks how
+equilibria of about 750 small endgames cut from real games of the play league, and checks how
 far the double-dummy value and the engines' play are from them. It ends with what a statement
 about "the value of Skat" could honestly look like, and what it would cost.
 
@@ -63,6 +63,11 @@ errors over positions, paired where a difference is shown).
   - **The house agent** (PIMC with 8 sampled worlds and inference) loses **0.9 card points as
     declarer and 0.8–1.0 as the defenders** against the worst case, up to 6.9 points in a single
     position. Its losses come from sampling and its prior (section 4.5), not from what PIMC is.
+  - **Three tricks left** (skat public, a sample of 63 solved positions of ≤ 30,000 terminal
+    histories; section 4.4): the same picture, with every error larger. The relaxation is still
+    nearly exact (mean gap ≤ 0.003). The open-hand average underestimates the declarer in grand
+    games by 0.21 ± 0.12 card points. Exhaustive PIMC loses 0.07–0.19, the house agent 3.1–3.2 as
+    declarer and 1.6–2.4 as the defenders.
 - **What can honestly be claimed** about the "optimal value of Skat": the TMECor value of the
   card play of a contract, for a given declarer hand, averaged over the deals. It can be computed
   exactly for endgames, bounded for whole games only by the strategies one finds (a declarer
@@ -409,7 +414,59 @@ defenders also know the skat), and with the win payoff instead of card points
 
 ### 4.4 Results: three tricks left, the skat public
 
-<!-- K3_PUBLIC -->
+A sample of positions cut after 7 tricks from the same games, with the skat public (the
+defenders know it, as in the variant of 4.3) and the same payoffs. The games are much larger
+than at two tricks, so only a sample was run, in batches of 7 minutes on two cores: for each
+game kind, the first positions in the order of the records (suit games 0–35, grand games 0–53,
+null games 0–57 of the play league's deals). Of the 105 positions tried, 39 have more than
+30,000 terminal histories and were skipped (median 52,400, up to 362,880; 6 suit, 19 grand and
+14 null games), and 3 were cut off by the batch limit and not retried. That leaves **63 solved
+positions**: 26 suit, 24 grand and 13 null games. The sample is small and biased towards the
+simpler positions, especially in grand and null games; the intervals below are wide
+accordingly. 12 of the 50 suit and grand positions are bracketed (60 s of column generation
+was not enough); their brackets are below 0.02 card points except one of 0.15. Data:
+`docs/research/data/k3-public.jsonl`.
+
+| tricks left | skat | utility | game | positions | exact | E[DD] | omni | comm | TMECor | TME ≤ | PIMC decl. | PIMC def. | house decl. | house def. | house self-play |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 3 | public | points | grand | 24 | 19 | 59.577 ± 6.606 | 59.479 ± 6.609 | 59.479 ± 6.609 | 59.788 ± 6.583 | 59.789 ± 6.583 | 59.715 ± 6.591 | 59.980 ± 6.542 | 56.595 ± 6.582 | 62.167 ± 6.479 | 59.786 ± 6.678 |
+| 3 | public | points | suit | 26 | 19 | 75.720 ± 7.189 | 75.451 ± 7.289 | 75.451 ± 7.289 | 75.597 ± 7.228 | 75.601 ± 7.227 | 75.516 ± 7.255 | 75.765 ± 7.174 | 72.458 ± 7.882 | 77.181 ± 6.855 | 75.082 ± 7.360 |
+| 3 | public | win | null | 13 | 13 | 0.675 ± 0.127 | 0.674 ± 0.128 | 0.674 ± 0.128 | 0.679 ± 0.124 | 0.679 ± 0.124 | 0.678 ± 0.125 | 0.683 ± 0.122 | 0.674 ± 0.125 | 0.711 ± 0.116 | 0.705 ± 0.116 |
+
+| tricks left | skat | utility | game | positions | E[DD] − TMECor | TMECor − comm | TMECor − relaxed | TME≤ − TMECor | TMECor − PIMC decl. | PIMC def. − TMECor | TMECor − house decl. | house def. − TMECor |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 3 | public | points | grand | 24 | -0.211 ± 0.124 (79%) | 0.309 ± 0.122 (67%) | 0.001 ± 0.001 (21%) | 0.001 ± 0.001 (21%) | 0.073 ± 0.054 (50%) | 0.192 ± 0.106 (75%) | 3.193 ± 0.993 (92%) | 2.379 ± 0.418 (96%) |
+| 3 | public | points | suit | 26 | 0.123 ± 0.200 (46%) | 0.146 ± 0.146 (35%) | 0.003 ± 0.006 (27%) | 0.004 ± 0.006 (27%) | 0.081 ± 0.057 (35%) | 0.168 ± 0.105 (42%) | 3.139 ± 1.278 (65%) | 1.584 ± 0.608 (73%) |
+| 3 | public | win | null | 13 | -0.004 ± 0.007 (31%) | 0.005 ± 0.007 (23%) | -0.000 ± 0.000 (0%) | 0.000 ± 0.000 (0%) | 0.000 ± 0.001 (15%) | 0.005 ± 0.006 (23%) | 0.005 ± 0.004 (46%) | 0.032 ± 0.023 (54%) |
+
+| tricks left | skat | positions | worlds (median, max) | terminals (median, max) | declarer infosets (median) | defender infosets (median) | seconds (median, max) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 3 | public | 63 | 80, 560 | 8028, 29070 | 9356 | 22586 | 26.5, 163.56 |
+
+- **Coordination** still matters little. The relaxation equals TMECor in 73–79% of positions,
+  and the mean gap is 0.001–0.003 card points. Communication is worth
+  more than at two tricks: TMECor − comm is 0.15 ± 0.15 (suit) and 0.31 ± 0.12 (grand), against
+  0.02 and 0.10 with the skat public at two tricks.
+- **Open hands.** In grand games the double-dummy average again *underestimates* the declarer,
+  by 0.21 ± 0.12 card points (below TMECor in 15 of 24 positions, above in 4). In suit games
+  the sign is not resolved: +0.12 ± 0.20 (below in 4, above in 8 of 26). Both are about three
+  times the two-trick values with the skat public (−0.07 and +0.04), so the error of the
+  open-hand value grows with the number of tricks left, as expected.
+- **PIMC** (all consistent deals) loses 0.08 ± 0.06 (suit) and 0.07 ± 0.05 (grand) as
+  declarer, and 0.17 ± 0.11 and 0.19 ± 0.11 as the defenders: four to six times its two-trick losses with
+  the skat public, but still within a quarter of a card point of equilibrium.
+- **House agent.** It loses 3.1 ± 1.3 (suit) and 3.2 ± 1.0 (grand) card points as declarer, and
+  1.6 ± 0.6 and 2.4 ± 0.4 as the defenders, up to 11 points in a single position. That is two
+  to four times its two-trick losses with the skat public, while the number of worlds it samples stays at 8 (up to
+  560 consistent worlds here). In null games it loses 0.005 (declarer) and 0.03 (defenders) in
+  win probability.
+
+Cost: a solved position took 27 s at the median and up to 164 s on one core (52 core-minutes
+for the 63), with up to 29,070 terminals, 9,400 declarer and 22,600 defender information sets
+at the median. The positions beyond the cap are 2–12 times larger and would need the
+column generation to run much longer, or a different method (section 7, step 3).
+The comparisons with two tricks are between different sets of positions (the same games, cut a
+trick apart), and the three-trick sample favours the simpler positions.
 
 ### 4.5 Exploitability of the engines
 
@@ -497,7 +554,7 @@ needs.
   subgames, and the house agent's prior is "wrong" in them by construction.
 - **Public skat at three tricks** makes a smaller game, in which the defenders know the skat. Only
   positions with ≤ 30,000 terminal histories were solved (a bias towards simpler positions; the
-  skipped ones are counted in the table).
+  skipped ones are counted in 4.4).
 - **Card points as payoff.** The `win` and `score` payoffs are implemented, but this report's
   tables use card points (and win for null). Equilibria for `score` can differ (schneider
   thresholds).
@@ -505,7 +562,11 @@ needs.
   realistic defenders the house agent loses less.
 - **Sample.** 100 deals per game pattern and one seed. Intervals are over positions, not over
   deals of whole games. The house agent's behaviour is estimated from 4 seeds per information set.
-- **Brackets.** 2% of two-trick positions are bracketed rather than exact (gaps < 0.02).
+- **Brackets.** 2% of two-trick positions are bracketed rather than exact (gaps < 0.02), and
+  12 of the 50 three-trick suit and grand positions (gaps < 0.02, one of 0.15).
+- **Three-trick sample.** 63 positions, the first of each game kind in record order, with the
+  larger ones skipped (4.4). More positions under the cap cost about a core-minute each; the
+  cost of the skipped, larger ones was not measured.
 
 ## 7. Next steps, ranked
 
@@ -513,7 +574,7 @@ needs.
 | --- | --- | --- | --- |
 | 1 | Give the house agent more sampled worlds late in the game (all consistent worlds when there are few, e.g. ≤ 200) | removes most of its ~1-point endgame loss (4.5) and is a small change to `Skat/AI/Pimc.lean` | a day; measure with this tool and a duplicate match |
 | 2 | Run the tool with the `score` payoff and with priors from the house's inference instead of uniform | tells whether the endgame findings survive the real scoring and realistic beliefs | hours of compute; small code change (weights per world are supported by `Game`) |
-| 3 | Four tricks left: replace the exact LPs by CFR+ on the coordinator / relaxed team game, with exploitability from the MILP best response | first measurements where PIMC's errors are larger | a week; 10⁶–10⁷ terminal histories per position |
+| 3 | The three-trick positions beyond 30,000 terminals, and four tricks left: replace the exact LPs by CFR+ on the coordinator / relaxed team game, with exploitability from the MILP best response | first measurements where PIMC's errors are larger | a week; 10⁶–10⁷ terminal histories per position |
 | 4 | Subgame re-solving in an engine: solve the last 2–3 tricks exactly at play time, with the beliefs of the engine's inference | a provably better endgame player; a leaderboard entry | 1–2 weeks; ~1 s per decision at two tricks with this Python tool, faster in Lean |
 | 5 | Abstraction + MCCFR blueprint for one contract kind (e.g. grand), with depth-limited search | the first equilibrium-approximating Skat card player; estimates of V(C, H) | months; 10³–10⁴ core-days |
 | 6 | Deep CFR / ReBeL-style training on public belief states | the scalable route to near-equilibrium play | months; 10⁴–10⁵ GPU-hours |
@@ -533,6 +594,10 @@ scripts/research/run.sh /tmp/v/bin/python                   # data and tables (a
   appends one JSON line per position, and skips positions already in the output, so shards
   (`--shard i/n`) and interrupted runs resume. `endgame.py table RESULTS…` prints the tables of
   this report.
+- The committed three-trick data is a sample: `docs/research/data/k3-public.jsonl` was made
+  with the `k3-public` step of `run.sh` restricted to one game kind at a time (`--games suit`,
+  `grand`, `null`), two shards, and stopped after 7 minutes per batch (positions cut off are
+  recorded as failed). `run.sh` itself solves all positions under the cap.
 - `sizes.py` prints section 3.
 
 ## 9. References
