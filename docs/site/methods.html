@@ -238,9 +238,11 @@ optional sections added or dropped), each scored by a duplicate match against th
 training deals; the best is kept if it is better by more than one standard error of the paired
 difference, deal by deal (the search should not chase the luck of a few deals). At the end,
 what does not lower the score is dropped.</li>
+<li><strong>Selection</strong>: the searches of the budgets are independent, so the rule set of a budget is the
+best, by the score on the training deals, of all those found with at most that many bits.</li>
 <li><strong>Evaluation</strong>: every budget's rule set and the classic rule sets play the league on fresh
 deals, which play no part in the search; the line is their difference to the house agent per seat-game
-there, with a 95% interval, and the classic rule sets on the same deals are the landmarks of the table.</li>
+there, with a 95% interval (a point that another with fewer bits beats there is greyed and not on the line), and the classic rule sets on the same deals are the landmarks of the table.</li>
 </ul>
 <p>Everything is deterministic given the seed, and the runtime is bounded by the deals, budgets,
 generations and mutants, not by a clock. The house agent's card play is remembered by its view and

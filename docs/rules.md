@@ -266,9 +266,11 @@ An engine is a black box speaking the protocol, so its complexity cannot be read
    deals is measured on the validation deals instead, one without those on the training deals.
    The agreement of an engine in a league (`agreement` of `behavioural` in the complexity block)
    is the lowest of its sections, and its band `agreement_ci` is `[min loᵢ, min hiᵢ]` of the
-   sections' intervals `[loᵢ, hiᵢ]`: if each of the `k` intervals holds its section's agreement,
-   the band holds the lowest one, so it does with probability at least `1 − 0.05 k` (a union
-   bound; not an exact 95% interval). The bidding and full leagues have
+   sections' intervals `[loᵢ, hiᵢ]`: if every interval holds its section's agreement, the band
+   holds the lowest one. A section's interval is itself the lowest bound of its kinds' 95%
+   intervals, so the events of the union bound are all the kinds of decision with samples over
+   all sections (`agreement_ci_kinds`, `m`), and the band holds with probability at least
+   `1 − 0.05 m` (not an exact 95% interval). The bidding and full leagues have
    few decisions of the hand game and discard (one each per game won in the auction), so their
    intervals are wide; `--deals-bidding` and `--deals-full` narrow them. The
    engine's **behavioural complexity** in the league is the bits of the rule set made of these
@@ -362,8 +364,9 @@ which the site draws as a line in the complexity chart of each league.
    and the best rule set of the budget below.
 3. **Search.** From the seed that scores best, a local search: every generation (24 by
    default) a few mutants (4) within the budget, each scored by its duplicate match against
-   the house agent on the training deals (24 per game type in the play league, 48 in the
-   others); the best replaces the current rule set if it is better by more than one standard
+   the house agent on the training deals (24 per game type in the play league, 128 in the
+   others: with 48 the training and fresh scores differed by up to 14 points per seat-game,
+   many times the standard error of the fresh ones, and the search overfitted them); the best replaces the current rule set if it is better by more than one standard
    error of their paired difference (deal by deal: only the deals where the two decide
    differently count; `--significance`), so that the search does not chase the luck of a few
    deals, or if it decides the same on every deal with no more bits. A mutation adds a rule of the vocabulary of the induction (or a whole rule of the
@@ -371,7 +374,12 @@ which the site draws as a line in the complexity chart of each league.
    replaces an action or the default, changes a constant by 1 or 2, or adds or drops the
    `hand` and `discard` sections; up to four at a time. At the end, rules, parts of conditions
    and optional sections that do not lower the score are dropped.
-4. **Evaluation.** The rule set of every budget, and the classic rule sets as landmarks, play
+4. **Selection.** The searches of the budgets are independent local searches, so a larger
+   budget can end below a smaller one. The rule set of a budget is therefore the best (by the
+   training score, then fewer bits) of all those found with at most that many bits, by whichever
+   budget's search; `found_at` in the results says which. The line is thus never beaten by a
+   rule set that fits its budget, and the same rule set can serve several budgets.
+5. **Evaluation.** The rule set of every budget, and the classic rule sets as landmarks, play
    the league on **fresh deals** (32 per game type, 96), which play no part in the search: their
    difference to the house agent per seat-game there, with its standard error, is the strength
    the site shows. The training score is optimistic: the search chose the rule set for it.
@@ -410,7 +418,10 @@ What the searched frontier is, and is not:
   is chosen among many for a small advantage there that partly does not carry over (the
   training score is above the fresh one). The fresh deals measure it without that bias, with
   a standard error of a few points per seat-game; neighbouring budgets within two standard
-  errors are not told apart, and the line need not rise everywhere. The teachers are samples
+  errors are not told apart. The selection is by the training score, so on the fresh deals a
+  rule set can still be beaten by one with fewer bits: the site draws only the points that no
+  other point beats (at most its bits and at least its strength) as the line, and greys the
+  rest. The teachers are samples
   too: a few hundred decisions per section.
 * Against the **house agent**: the score is the difference of a duplicate match against it,
   like the ratings, but on other deals, so the line compares with the classic landmarks on the
