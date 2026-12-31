@@ -173,6 +173,43 @@ class Equilibria(unittest.TestCase):
             v, xl, xr, ok = eg.team_best(g, y)
             self.assertTrue(ok)
             self.assertAlmostEqual(v, want, places=6)
+            lo, hi = eg.guarantee(g, y)
+            self.assertEqual(lo, hi)
+            self.assertAlmostEqual(hi, want, places=6)
+
+    def test_guarantee_at_the_time_limit_is_a_bracket(self):
+        # a MILP stopped at its time limit gives no number, only its dual bound and the
+        # best plan found; `analyse` then reports the guarantee as bracketed
+        real = eg.milp
+
+        def stopped(*args, **kw):
+            res = real(*args, **kw)
+            res.status, res.mip_dual_bound = 1, res.fun - 1.0
+            return res
+
+        pos = position("grand", 0, "CA S7", "C10 S8", "C7 S9", "D7 D8", leader=1, points=50)
+        g = eg.Game(pos, eg.worlds_of(pos, skat_public=True), skat_public=True)
+        y = eg.pimc_plans(g)["D"]
+        want = eg.guarantee(g, y)[1]
+        eg.milp = stopped
+        try:
+            lo, hi = eg.guarantee(g, y)
+        finally:
+            eg.milp = real
+        self.assertAlmostEqual(hi, want, places=6)
+        self.assertAlmostEqual(lo, want - 1.0, places=6)
+        real_guarantee = eg.guarantee
+        eg.guarantee = lambda game, y, time_limit=120: (lambda v: (v - 1.0, v + 50.0))(real_guarantee(game, y)[1])
+        try:
+            r = eg.analyse(pos, skat_public=True)
+        finally:
+            eg.guarantee = real_guarantee
+        self.assertFalse(r["pimc_declarer_ok"])
+        self.assertIsNone(r["pimc_declarer"])
+        blo, bhi = r["pimc_declarer_bracket"]
+        self.assertLessEqual(blo, bhi)
+        self.assertAlmostEqual(blo, want - 1.0, places=6)
+        self.assertAlmostEqual(bhi, r["tmecor_upper"], places=6)
 
     def test_bounds(self):
         # the order of the values on endgames of random deals with the skat hidden
@@ -191,6 +228,7 @@ class Equilibria(unittest.TestCase):
             self.assertLessEqual(hi, r["tme_upper"] + TOL)
             # the open-hand value bounds the value against omniscient defenders only
             self.assertLessEqual(r["omni"], r["dd"] + TOL)
+            self.assertTrue(r["pimc_declarer_ok"])
             self.assertLessEqual(r["pimc_declarer"], hi + TOL)
             self.assertGreaterEqual(r["pimc_defenders"], lo - TOL)
 

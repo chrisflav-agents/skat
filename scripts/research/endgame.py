@@ -177,10 +177,15 @@ class Position:
 
     `hands` are the remaining cards of seats 0-2, `skat` the skat, `tricks` the
     completed tricks as (leader, [c0, c1, c2]) in play order, `leader` the
-    seat to lead."""
+    seat to lead. `bid` and `auction` (the bid of each seat) are the auction the players saw;
+    by default that of the play league, which holds none: the declarer bid 18, the others
+    nothing."""
 
-    def __init__(self, game, declarer, hands, skat, tricks, leader, label="", points=0, dtricks=0, ftricks=0):
+    def __init__(self, game, declarer, hands, skat, tricks, leader, label="", points=0, dtricks=0, ftricks=0,
+                 bid=18, auction=None):
         self.rules = Rules(game)
+        self.bid = bid
+        self.auction = list(auction) if auction is not None else [bid if s == declarer else 0 for s in range(3)]
         self.game = game
         self.declarer = declarer
         self.hands = list(hands)
@@ -227,7 +232,7 @@ class Position:
                 hands[(l + i) % 3] &= ~(1 << c)
         label = f'{rec["stratum"]}/{rec["deal"]}@{cut}'
         return Position(rec["game"], rec["declarer"], hands, mask(card(c) for c in rec["skat"]),
-                        tricks[:cut], tricks[cut][0], label)
+                        tricks[:cut], tricks[cut][0], label, bid=rec.get("bid", 18), auction=rec.get("auction"))
 
     @property
     def left(self):
@@ -598,10 +603,7 @@ def pairs_of(game):
     return game._pairs
 
 
-def team_best(game, y, time_limit=120):
-    """The defenders' best joint pure plan against the declarer's plan y (a MILP).
-
-    Returns (declarer value, xL, xR, solved to optimality)."""
+def _team_milp(game, y, time_limit):
     P = pairs_of(game)
     t = game.term
     c = np.bincount(P.term, weights=t["w"] * t["u"] * y[t["D"]], minlength=P.n)
@@ -616,7 +618,28 @@ def team_best(game, y, time_limit=120):
     xR[P.right[P.left == 0]] = w[P.left == 0]
     xL[0] = xR[0] = 1.0
     # the exact value of the rounded plan
-    return game.expected(D=y, L=xL, R=xR), xL, xR, res.status == 0
+    return game.expected(D=y, L=xL, R=xR), xL, xR, res
+
+
+def team_best(game, y, time_limit=120):
+    """The defenders' best joint pure plan against the declarer's plan y (a MILP).
+
+    Returns (declarer value, xL, xR, solved to optimality)."""
+    v, xL, xR, res = _team_milp(game, y, time_limit)
+    return v, xL, xR, res.status == 0
+
+
+def guarantee(game, y, time_limit=120):
+    """The guarantee of the declarer's plan y: its value against the team's best response.
+
+    Returns (lower, upper) bounds; they are equal when the MILP was solved to optimality.
+    Otherwise (time limit) the upper bound is the best joint plan found and the lower
+    bound the MILP's dual bound."""
+    v, _, _, res = _team_milp(game, y, time_limit)
+    if res.status == 0:
+        return v, v
+    lo = getattr(res, "mip_dual_bound", None)
+    return (-math.inf if lo is None or not math.isfinite(lo) else min(float(lo), v)), v
 
 
 def relaxed(game):
@@ -845,7 +868,8 @@ class House:
 
     def card(self, pos, seat, hand0, skat, hist, seed):
         """The house agent's card for `seat` holding `hand0` at the start of the endgame
-        after the endgame cards `hist` (skat: the declarer's skat, if it knows it)."""
+        after the endgame cards `hist` (skat: the declarer's skat, if it knows it), with the
+        history of the game before the endgame and its auction."""
         key = (pos.label, pos.game, tuple(map(tuple, map(lambda t: t[1], pos.tricks))), seat, hand0, skat, hist, seed)
         if key in self.memo:
             return self.memo[key]
@@ -864,14 +888,12 @@ class House:
         lead = cur[0] if cur else None
         self.id += 1
         table = f"q{self.id}"
-        auction = [0, 0, 0]
-        auction[pos.declarer] = 18
         self.send({"type": "start", "table": table, "seat": seat, "hand": names(hand0 | pos.played[seat]),
                    "seed": seed})
         ans = self.ask({"type": "play", "id": self.id, "table": table, "seat": seat, "hand": names(hand),
                         "legal": names(r.legal(hand, lead)), "declarer": pos.declarer, "game": pos.game,
-                        "bid": 18, "tricks": tricks, "trick": {"leader": leader, "cards": [name(c) for c in cur]},
-                        "skat": None if skat is None else names(skat), "open": None, "auction": auction})
+                        "bid": pos.bid, "tricks": tricks, "trick": {"leader": leader, "cards": [name(c) for c in cur]},
+                        "skat": None if skat is None else names(skat), "open": None, "auction": pos.auction})
         self.send({"type": "end", "table": table, "seat": seat, "result": None})
         if "card" not in ans:
             raise RuntimeError(f"house agent: {ans}")
@@ -919,7 +941,8 @@ def house_plans(game, house, seeds):
 # --- analysis of one position ------------------------------------------------
 
 
-def analyse(pos, utility="points", skat_public=False, max_worlds=None, house=None, seeds=(1,), time_limit=120):
+def analyse(pos, utility="points", skat_public=False, max_worlds=None, house=None, seeds=(1,), time_limit=120,
+            milp_limit=120):
     t0 = time.time()
     worlds = worlds_of(pos, skat_public, max_worlds)
     g = Game(pos, worlds, utility, skat_public)
@@ -930,7 +953,7 @@ def analyse(pos, utility="points", skat_public=False, max_worlds=None, house=Non
     out["omni"] = zero_sum(g.payoff("D", "omni"), g.D, g.TO)[0]
     out["comm"] = zero_sum(g.payoff("D", "comm"), g.D, g.TC)[0]
     pim = pimc_plans(g)
-    sol = tmecor(g, init=[(pim["L"], pim["R"])], time_limit=time_limit)
+    sol = tmecor(g, init=[(pim["L"], pim["R"])], time_limit=time_limit, milp_limit=milp_limit)
     out["relaxed"] = sol["relaxed"]
     out["tme_upper"] = sol["tme_upper"]
     out["tmecor_lower"], out["tmecor_upper"] = sol["lower"], sol["upper"]
@@ -942,7 +965,13 @@ def analyse(pos, utility="points", skat_public=False, max_worlds=None, house=Non
     if house is not None:
         strategies["house"] = house_plans(g, house, seeds)
     for nm, pl in strategies.items():
-        out[f"{nm}_declarer"] = team_best(g, pl["D"])[0]  # the declarer's guarantee
+        # the declarer's guarantee; when the team's MILP hits its time limit only a bracket
+        # (it is at most the TMECor value too), and no number
+        lo, hi = guarantee(g, pl["D"], time_limit=milp_limit)
+        out[f"{nm}_declarer_ok"] = lo == hi
+        out[f"{nm}_declarer"] = hi if lo == hi else None
+        if lo != hi:
+            out[f"{nm}_declarer_bracket"] = [lo, min(hi, sol["upper"])]
         out[f"{nm}_defenders"] = declarer_best(g, L=pl["L"], R=pl["R"])  # best response to them
         out[f"{nm}_self"] = g.expected(D=pl["D"], L=pl["L"], R=pl["R"])
     out["seconds"] = round(time.time() - t0, 2)
@@ -980,6 +1009,8 @@ def cmd_solve(a):
             continue
         if a.games and rec["stratum"] not in a.games.split(","):
             continue
+        if a.positions and f"{rec['stratum']}/{rec['deal']}@{10 - a.left}" not in a.positions.split(","):
+            continue
         cut = 10 - a.left
         if cut >= len(rec["tricks"]):
             continue
@@ -1011,7 +1042,8 @@ def cmd_solve(a):
                 marks.write(key + "\n")
                 marks.flush()
             try:
-                r = analyse(pos, a.utility, a.skat_public, a.max_worlds, house, seeds, time_limit=a.time_limit)
+                r = analyse(pos, a.utility, a.skat_public, a.max_worlds, house, seeds, time_limit=a.time_limit,
+                            milp_limit=a.milp_limit)
             except (MemoryError, RuntimeError) as e:
                 if house is not None and house.proc.poll() is not None:
                     raise
@@ -1057,6 +1089,14 @@ def cmd_table(a):
         print(f"failed (out of memory or time): {len(failed)} positions\n")
     for r in rows:
         r["tmecor_value"] = tmecor_of(r)
+    # guarantees whose MILP stopped at its time limit: bracketed, left out of the means
+    open_ = [(r, nm) for r in rows for nm in ("pimc", "house") if r.get(f"{nm}_declarer_ok") is False]
+    if open_:
+        print("declarer guarantees only bracketed (the team's MILP hit its time limit; left out of the means):")
+        for r, nm in open_:
+            lo, hi = r[f"{nm}_declarer_bracket"]
+            print(f"- {r['position']} ({r['skat']} skat, {r['utility']}): {nm} decl. in [{lo:.3f}, {hi:.3f}]")
+        print()
     groups = {}
     for r in rows:
         kind = "null" if r["game"].startswith("null") else ("grand" if r["game"].startswith("grand") else "suit")
@@ -1133,6 +1173,9 @@ def main(argv=None):
     s.add_argument("--shard", default="0/1", help="K/N: records with index = K mod N")
     s.add_argument("--limit", type=int, default=None, help="at most this many positions")
     s.add_argument("--time-limit", type=float, default=120, help="seconds of column generation per position")
+    s.add_argument("--milp-limit", type=float, default=120,
+                   help="seconds per MILP (team best response); a guarantee whose MILP stops is only bracketed")
+    s.add_argument("--positions", default=None, help="only these positions, e.g. grand/4@8,suit/8@8")
     s.add_argument("--max-terminals", type=int, default=None,
                    help="skip larger positions (recorded with their size as skipped)")
     s.add_argument("--out", default=None, help="append results here (positions already in it are skipped)")

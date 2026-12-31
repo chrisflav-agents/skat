@@ -10,7 +10,9 @@ open Skat Skat.League Skat.Protocol Skat.AI
 
 `games` plays the play league's deals (those of `skat-league tournament` with the same
 seed) with three house agents, seeded as in the tournament, and writes one JSON object per
-game: the contract, the hands after the skat was put away, the skat and the tricks.
+game: the contract, the hands after the skat was put away, the skat, the bid and the auction
+the agents saw (the play league holds no auction: the declarer bid 18, the others nothing) and
+the tricks.
 The endgame tool `scripts/research/endgame.py` cuts these games a few tricks before the
 end.
 -/
@@ -20,7 +22,8 @@ def usage : String :=
 
 Plays deals I .. I+N-1 of every game pattern of the play league with three house agents
 and writes one JSON line per game to stdout:
-  {\"stratum\", \"deal\", \"game\", \"declarer\", \"hands\", \"skat\", \"tricks\", \"declarer_points\"}
+  {\"stratum\", \"deal\", \"game\", \"declarer\", \"hands\", \"skat\", \"bid\", \"auction\", \"tricks\",
+   \"declarer_points\"}
 (default: --games suit,grand,null --deals 20 --from 0 --seed 1)"
 
 structure Options where
@@ -41,6 +44,7 @@ def gameJson (stratum : String) (i : Nat) (s : Setup) (r : DealRecord) : Json :=
   Json.mkObj [("stratum", Json.str stratum), ("deal", Lean.toJson i),
     ("game", Json.str (gameName s.contract)), ("declarer", Lean.toJson s.declarer.val),
     ("hands", Json.arr (s.hands.toArray.map cardsJson)), ("skat", cardsJson s.skat),
+    ("bid", Lean.toJson r.bid), ("auction", Lean.toJson s.history.toArray),
     ("tricks", Json.arr (r.tricks.map trickJson)),
     ("declarer_points", Lean.toJson ((r.result.map (·.declarerPoints)).getD 0))]
 
