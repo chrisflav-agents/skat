@@ -1,7 +1,7 @@
 name = "skat"
 version = "0.1.0"
 defaultTargets = [
-  "skat", "skat-test", "skat-bench", "skat-eval", "skat-league", "skat-site", "reference-solver", "skat-house"]
+  "skat", "skat-test", "skat-bench", "skat-eval", "skat-league", "skat-site", "reference-solver", "skat-house", "skat-research"]
 testDriver = "«skat-test»"
 
 [leanOptions]

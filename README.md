@@ -23,6 +23,7 @@ lake test         # skat-test
 | `skat-league` | the harness of the engine leaderboard: leagues, conformance, tournaments and their ratings; play against engines in the browser (`play`); check rule sets (`rules`); the behavioural complexity of engines (`distill`); search the rule language for the frontier (`frontier`) |
 | `skat-site` | the leaderboard website, generated from the harness's results |
 | `reference-solver`, `skat-house` | the leaderboard entries of this repository (`examples/`) |
+| `skat-research` | game records for the research scripts (`scripts/research/`, `docs/research/`) |
 
 The library lives in `Skat/`: cards and rules (`Card`, `Rules`, `Contract`, `State`), the engine
 (`Engine`, `Agent`, `Knowledge`), the open-hand solver (`Solver`), duplicate matches (`Arena`), the
