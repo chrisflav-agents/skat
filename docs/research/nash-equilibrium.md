@@ -317,7 +317,7 @@ A TMECor value is *exact* when a lower bound (relaxation, MILP-checked declarer 
 an upper bound (an explicit defence and the declarer's best response) agree to a relative
 10⁻⁶·max(1, |v|) (column generation stops at 10⁻⁷·max(1, |v|)). When column generation does not
 close the gap within the time limit (120 s at two tricks, 60 s at three), the position is
-reported as *bracketed*, and the midpoint enters the averages; section 4.4 gives the widths. A
+reported as *bracketed*, and the midpoint enters the averages; sections 4.4 and 6 give the widths. A
 strategy's guarantee (the "decl." columns) is a number only when the team's best-response MILP
 (time limit 120 s) is solved to optimality. Otherwise the tool records a bracket (the MILP's dual
 bound and the better of its best plan and the TMECor upper bound), the tables list such
@@ -463,7 +463,7 @@ was not enough); their brackets are below 0.02 card points except one of 0.15. D
 
 | tricks left | skat | positions | worlds (median, max) | terminals (median, max) | declarer infosets (median) | defender infosets (median) | seconds (median, max) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 3 | public | 63 | 80, 560 | 8028, 29070 | 9356 | 22586 | 26.5, 163.56 |
+| 3 | public | 63 | 80, 560 | 8028, 29070 | 9356 | 22586 | 18.86, 160.64 |
 
 - **Coordination** still matters little. The relaxation equals TMECor in 73–79% of positions,
   and the mean gap is 0.001–0.003 card points. Communication is worth
@@ -475,16 +475,17 @@ was not enough); their brackets are below 0.02 card points except one of 0.15. D
   times the two-trick values with the skat public (−0.07 and +0.04), so the error of the
   open-hand value grows with the number of tricks left, as expected.
 - **PIMC** (all consistent deals) loses 0.08 ± 0.06 (suit) and 0.07 ± 0.05 (grand) as
-  declarer, and 0.17 ± 0.11 and 0.19 ± 0.11 as the defenders: four to six times its two-trick losses with
-  the skat public, but still within a quarter of a card point of equilibrium.
+  declarer, and 0.17 ± 0.11 and 0.19 ± 0.11 as the defenders. As declarer that is 6.2 (suit) and
+  6.6 (grand) times its two-trick losses with the skat public, as the defenders 5.4 and 4.4 times,
+  but still within a quarter of a card point of equilibrium.
 - **House agent.** It loses 3.1 ± 1.3 (suit) and 3.2 ± 1.0 (grand) card points as declarer, and
   1.6 ± 0.6 and 2.4 ± 0.4 as the defenders, up to 11 points in a single position. That is two
   to four times its two-trick losses with the skat public, while the number of worlds it samples stays at 8 (up to
   560 consistent worlds here). In null games it loses 0.005 (declarer) and 0.03 (defenders) in
   win probability.
 
-Cost: a solved position took 27 s at the median and up to 164 s on one core (52 core-minutes
-for the 63), with up to 29,070 terminals, 9,400 declarer and 22,600 defender information sets
+Cost: a solved position took 19 s at the median and up to 161 s on one core (42 core-minutes
+for the 63, in the re-run described in section 8), with up to 29,070 terminals, 9,400 declarer and 22,600 defender information sets
 at the median. The positions beyond the cap are 2–12 times larger and would need the
 column generation to run much longer, or a different method (section 7, step 3).
 The comparisons with two tricks are between different sets of positions (the same games, cut a
@@ -597,8 +598,10 @@ needs.
   realistic defenders the house agent loses less.
 - **Sample.** 100 deals per game pattern and one seed. Intervals are over positions, not over
   deals of whole games. The house agent's behaviour is estimated from 4 seeds per information set.
-- **Brackets.** 2% of two-trick positions are bracketed rather than exact (gaps < 0.02), and
-  12 of the 50 three-trick suit and grand positions (gaps < 0.02, one of 0.15).
+- **Brackets.** 2 of the 692 two-trick results (2 of the 246 positions with the skat hidden and
+  card points, 0.8%) are bracketed rather than exact (gaps 0.0005 and 0.003), and 12 of the 50
+  three-trick suit and grand positions (gaps < 0.02, one of 0.15). Every declarer guarantee is
+  certified (its MILP was solved to optimality).
 - **Three-trick sample.** 63 positions, the first of each game kind in record order, with the
   larger ones skipped (4.4). More positions under the cap cost about a core-minute each; the
   cost of the skipped, larger ones was not measured.
@@ -632,7 +635,11 @@ scripts/research/run.sh /tmp/v/bin/python                   # data and tables (a
 - The committed three-trick data is a sample: `docs/research/data/k3-public.jsonl` was made
   with the `k3-public` step of `run.sh` restricted to one game kind at a time (`--games suit`,
   `grand`, `null`), two shards, and stopped after 7 minutes per batch (positions cut off are
-  recorded as failed). `run.sh` itself solves all positions under the cap.
+  recorded as failed). Its 63 solved positions were then re-run with the current tool
+  (`--positions`, two shards, batches of at most 8 minutes); the skipped and failed rows are
+  those of the first run. `run.sh` itself solves all positions under the cap.
+- `endgame.py solve --milp-limit S` sets the time limit of each team best-response MILP
+  (default 120 s); `--positions grand/4@8,…` restricts a run to the named positions.
 - `sizes.py` prints section 3.
 
 ## 9. References
