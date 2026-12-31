@@ -178,6 +178,7 @@ svg .behavioural.open { fill: var(--bg); stroke: var(--s3); }
 svg .whisker { stroke-width: 2; stroke-linecap: round; opacity: .45; }
 svg .searched { fill: none; stroke: var(--s4); stroke-width: 2; }
 svg .searched-mark { fill: var(--s4); stroke: var(--bg); stroke-width: 2; }
+svg .searched-mark.dominated { fill: var(--muted); opacity: 0.5; }
 .legend span.triangle::before { border-radius: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .legend span.square::before { border-radius: 0; }
 .legend span.diamond::before { border-radius: 0; transform: rotate(45deg) scale(.85); }
@@ -853,17 +854,23 @@ structure Searched where
   v : Float
   lo : Float
   hi : Float
+  /-- Another point has at most these bits and at least this strength (on the fresh deals). -/
+  dominated : Bool := false
 
-/-- The searched frontier of league `l` in the results, by bits. -/
+/-- The searched frontier of league `l` in the results, by bits. A rule set is selected by its
+score on the training deals, so on the fresh deals a point can still be beaten by one with fewer
+bits: those are marked `dominated` and not part of the line. -/
 def searchedOf (run : Json) (l : String) : Array Searched :=
   let pts := (arr (get run ["frontier", "leagues", l, "budgets"])).filterMap fun b => do
     let bits ← num? (get b ["bits"])
     let m ← num? (get b ["fresh", "mean"])
     let se := (num? (get b ["fresh", "stderr"])).getD 0.0
     return { budget := fmt (get b ["budget"]), bits, v := m, lo := m - 1.96 * se, hi := m + 1.96 * se }
-  -- budgets whose search found the same rule set are one point
-  (pts.qsort fun a b => a.bits < b.bits).foldl (fun acc q =>
+  -- budgets that got the same rule set are one point (labelled with the smallest budget)
+  let budgetOf (q : Searched) : Float := (q.budget.toNat?.map Nat.toFloat).getD 0.0
+  let uniq := (pts.qsort fun a b => a.bits < b.bits || (a.bits == b.bits && budgetOf a < budgetOf b)).foldl (fun acc q =>
     if acc.back?.any fun p => p.bits == q.bits && p.v == q.v then acc else acc.push q) #[]
+  uniq.map fun q => { q with dominated := uniq.any fun o => o.bits ≤ q.bits && o.v ≥ q.v && (o.bits < q.bits || o.v > q.v) }
 
 /-- The landmarks of the searched frontier of league `l` (the classic rule sets): labelled in the charts. -/
 def landmarksOf (run : Json) (l : String) : Array String :=
@@ -924,15 +931,16 @@ def complexityChart (l : String) (cx : Json) (ax : ComplexityAxis := ratingAxis)
     svg := svg ++ s!"<polyline class=\"frontier\" points=\"{" ".intercalate pts.toList}\"/>"
   -- the searched frontier: the best rule set found within each budget, on fresh deals
   if !searched.isEmpty then
-    let pts := searched.map fun q => s!"{x q.bits},{y q.v}"
+    let sfront := searched.filter (!·.dominated)
+    let pts := sfront.map fun q => s!"{x q.bits},{y q.v}"
     svg := svg ++ s!"<polyline class=\"searched\" points=\"{" ".intercalate pts.toList}\"/>"
-    for q in searched do
+    for q in sfront do
       svg := svg ++ s!"<line class=\"whisker\" stroke=\"var(--s4)\" x1=\"{x q.bits}\" x2=\"{x q.bits}\" y1=\"{y q.lo}\" y2=\"{y q.hi}\"/>"
     for q in searched do
       let (px, py) := (x q.bits, y q.v)
-      let tip := s!"searched, within {q.budget} bits: {q.bits.round.toUInt64.toNat} bits, Δ vs house agent on fresh deals " ++
+      let tip := s!"searched{if q.dominated then " (dominated)" else ""}, within {q.budget} bits: {q.bits.round.toUInt64.toNat} bits, Δ vs house agent on fresh deals " ++
         s!"{rnd q.v} [{rnd q.lo}, {rnd q.hi}]"
-      svg := svg ++ s!"<g><title>{esc tip}</title><path class=\"searched-mark\" " ++
+      svg := svg ++ s!"<g><title>{esc tip}</title><path class=\"searched-mark{if q.dominated then " dominated" else ""}\" " ++
         s!"d=\"M{px} {py - 6.0}L{px + 5.5} {py + 4.0}L{px - 5.5} {py + 4.0}Z\"/>" ++
         s!"<circle class=\"hit\" cx=\"{px}\" cy=\"{py}\" r=\"11\"/></g>"
   let color (m : Mark) : String := match m.how with
@@ -969,7 +977,7 @@ def complexityChart (l : String) (cx : Json) (ax : ComplexityAxis := ratingAxis)
     "<span style=\"--c: var(--s1)\">Pareto frontier of the rule sets</span>" ++
     (if searched.isEmpty then "" else
       "<span class=\"triangle\" style=\"--c: var(--s4)\">searched frontier (best rule set found within each budget, " ++
-      "Δ vs the house agent on fresh deals)</span>")
+      "Δ vs the house agent on fresh deals; grey: beaten by a smaller rule set there)</span>")
   return s!"<div class=\"legend\">{legend}</div>\n<div class=\"scroll\">{svg}</div>\n"
 
 /-- Both charts of a league: against the rating (with the searched frontier of `run`, if it has
