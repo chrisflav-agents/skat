@@ -285,7 +285,11 @@ def worlds_of(pos, skat_public=False, max_worlds=None, seed=0):
 
 
 class SeqForm:
-    """Sequence form of one player: sequence 0 is the empty one."""
+    """Sequence form of one player: sequence 0 is the empty one.
+
+    A forced move (an information set with one legal card) gets no sequence of
+    its own: its card's sequence is the parent sequence, which keeps the
+    programs small (most moves of an endgame are forced)."""
 
     def __init__(self):
         self.index = {}  # infoset key -> infoset id
@@ -302,9 +306,12 @@ class SeqForm:
             self.index[key] = i
             self.parent.append(parent)
             self.cards.append(legal)
-            self.seqs.append(list(range(self.n, self.n + len(legal))))
             self.keys.append(key)
-            self.n += len(legal)
+            if len(legal) == 1:
+                self.seqs.append([parent])
+            else:
+                self.seqs.append(list(range(self.n, self.n + len(legal))))
+                self.n += len(legal)
         else:
             assert self.parent[i] == parent and self.cards[i] == legal, "imperfect recall"
         return i
@@ -312,12 +319,16 @@ class SeqForm:
     def constraints(self):
         """E x = e for realization plans x."""
         rows, cols, vals = [0], [0], [1.0]
-        for i, (p, ss) in enumerate(zip(self.parent, self.seqs)):
-            rows.append(i + 1); cols.append(p); vals.append(-1.0)
+        r = 1
+        for p, ss in zip(self.parent, self.seqs):
+            if len(ss) == 1:
+                continue
+            rows.append(r); cols.append(p); vals.append(-1.0)
             for s in ss:
-                rows.append(i + 1); cols.append(s); vals.append(1.0)
-        E = sp.csr_matrix((vals, (rows, cols)), shape=(len(self.parent) + 1, self.n))
-        e = np.zeros(len(self.parent) + 1)
+                rows.append(r); cols.append(s); vals.append(1.0)
+            r += 1
+        E = sp.csr_matrix((vals, (rows, cols)), shape=(r, self.n))
+        e = np.zeros(r)
         e[0] = 1.0
         return E, e
 
@@ -343,6 +354,8 @@ class SeqForm:
         val = np.array(coef, dtype=float) * sign
         choice = [0] * len(self.parent)
         for i in range(len(self.parent) - 1, -1, -1):  # children come after their parents
+            if len(self.seqs[i]) == 1:
+                continue
             vs = [val[s] for s in self.seqs[i]]
             j = int(np.argmax(vs))
             choice[i] = j
@@ -351,6 +364,7 @@ class SeqForm:
 
 
 VERBOSE = bool(os.environ.get("ENDGAME_VERBOSE"))
+LP_METHOD = os.environ.get("ENDGAME_LP", "highs-ipm")
 
 UTILITIES = ("points", "win", "score")
 
@@ -489,7 +503,7 @@ def zero_sum(A, sfx, sfy):
     A_ub = sp.hstack([-A.T, F.T]).tocsr()
     A_eq = sp.hstack([E, sp.csr_matrix((E.shape[0], mq))]).tocsr()
     bounds = [(0, None)] * nx + [(None, None)] * mq
-    res = linprog(c, A_ub=A_ub, b_ub=np.zeros(sfy.n), A_eq=A_eq, b_eq=e, bounds=bounds, method="highs")
+    res = linprog(c, A_ub=A_ub, b_ub=np.zeros(sfy.n), A_eq=A_eq, b_eq=e, bounds=bounds, method=LP_METHOD)
     if res.status != 0:
         raise RuntimeError(res.message)
     x = np.clip(res.x[:nx], 0, None)
@@ -518,10 +532,12 @@ class Pairs:
         L, R = game.TL, game.TR
         ownL = np.full(L.n, -1)
         for i, ss in enumerate(L.seqs):
-            ownL[ss] = i
+            if len(ss) > 1:
+                ownL[ss] = i
         ownR = np.full(R.n, -1)
         for i, ss in enumerate(R.seqs):
-            ownR[ss] = i
+            if len(ss) > 1:
+                ownR[ss] = i
 
         def chain(sf, own, s):
             out = []
@@ -615,7 +631,7 @@ def relaxed(game):
     A_ub = sp.hstack([A, -F.T]).tocsr()
     A_eq = sp.hstack([P.E, sp.csr_matrix((P.E.shape[0], mq))]).tocsr()
     bounds = [(0, None)] * P.n + [(None, None)] * mq
-    res = linprog(c, A_ub=A_ub, b_ub=np.zeros(game.D.n), A_eq=A_eq, b_eq=P.e, bounds=bounds, method="highs")
+    res = linprog(c, A_ub=A_ub, b_ub=np.zeros(game.D.n), A_eq=A_eq, b_eq=P.e, bounds=bounds, method=LP_METHOD)
     if res.status != 0:
         raise RuntimeError(res.message)
     return res.fun, np.clip(-res.ineqlin.marginals, 0, None), np.clip(res.x[:P.n], 0, None)
@@ -722,7 +738,7 @@ def tmecor(game, init=(), tol=1e-7, max_iter=2000, time_limit=120, milp_limit=12
         A_eq = sp.hstack([sp.csr_matrix(np.ones((1, J))), sp.csr_matrix((1, mq))]).tocsr()
         bounds = [(0, None)] * J + [(None, None)] * mq
         res = linprog(cvec, A_ub=A_ub, b_ub=np.zeros(game.D.n), A_eq=A_eq, b_eq=[1.0], bounds=bounds,
-                      method="highs")
+                      method=LP_METHOD)
         if res.status != 0:
             raise RuntimeError(res.message)
         upper = min(upper, res.fun)
@@ -988,48 +1004,59 @@ def mean_ci(xs):
     return m, 1.96 * sd / math.sqrt(n)
 
 
+def tmecor_of(r):
+    """The TMECor value of a result, the middle of its bracket if it is not exact."""
+    return r["tmecor"] if r["tmecor"] is not None else 0.5 * (r["tmecor_lower"] + r["tmecor_upper"])
+
+
 def cmd_table(a):
     rows = []
     for fn in a.results:
         with open(fn) as f:
             rows += [json.loads(l) for l in f if l.strip()]
+    for r in rows:
+        r["tmecor_value"] = tmecor_of(r)
     groups = {}
     for r in rows:
         kind = "null" if r["game"].startswith("null") else ("grand" if r["game"].startswith("grand") else "suit")
         groups.setdefault((r["left"], r["skat"], r["utility"], kind), []).append(r)
-    cols = [("dd", "E[DD]"), ("omni", "omni"), ("comm", "comm"), ("tmecor", "TMECor"), ("tme_upper", "TME≤"),
-            ("pimc_declarer", "PIMC decl."), ("pimc_defenders", "PIMC def."),
-            ("house_declarer", "house decl."), ("house_defenders", "house def.")]
-    print("| tricks left | skat | utility | game | positions | " + " | ".join(c for _, c in cols) + " |")
-    print("|" + " --- |" * (5 + len(cols)))
+    head = "| tricks left | skat | utility | game | positions | exact | "
+    cols = [("dd", "E[DD]"), ("omni", "omni"), ("comm", "comm"), ("tmecor_value", "TMECor"),
+            ("tme_upper", "TME ≤"), ("pimc_declarer", "PIMC decl."), ("pimc_defenders", "PIMC def."),
+            ("house_declarer", "house decl."), ("house_defenders", "house def."), ("house_self", "house self-play")]
+    print(head + " | ".join(c for _, c in cols) + " |")
+    print("|" + " --- |" * (6 + len(cols)))
     for key in sorted(groups):
         rs = groups[key]
         cells = []
         for c, _ in cols:
-            vs = [r[c] for r in rs if c in r]
+            vs = [r[c] for r in rs if r.get(c) is not None]
             if not vs:
                 cells.append("–")
                 continue
             m, ci = mean_ci(vs)
             cells.append(f"{m:.3f} ± {ci:.3f}" if not math.isnan(ci) else f"{m:.3f}")
-        print(f"| {key[0]} | {key[1]} | {key[2]} | {key[3]} | {len(rs)} | " + " | ".join(cells) + " |")
+        exact = sum(1 for r in rs if r["exact"])
+        print(f"| {key[0]} | {key[1]} | {key[2]} | {key[3]} | {len(rs)} | {exact} | " + " | ".join(cells) + " |")
     print()
-    # gaps per position, against TMECor, with the share of positions where they are non-zero
-    gaps = [("dd", "E[DD] − TMECor", 1), ("comm", "TMECor − comm", -1), ("tme_upper", "TME≤ − TMECor", 1),
-            ("pimc_declarer", "TMECor − PIMC decl.", -1), ("pimc_defenders", "PIMC def. − TMECor", 1),
-            ("house_declarer", "TMECor − house decl.", -1), ("house_defenders", "house def. − TMECor", 1)]
-    print("| tricks left | skat | utility | game | positions | " + " | ".join(g for _, g, _ in gaps) + " |")
+    # differences per position (paired), with the share of positions where they are not zero
+    gaps = [("dd", "E[DD] − TMECor", 1, True), ("comm", "TMECor − comm", -1, False),
+            ("relaxed", "TMECor − relaxed", -1, False), ("tme_upper", "TME≤ − TMECor", 1, False),
+            ("pimc_declarer", "TMECor − PIMC decl.", -1, False), ("pimc_defenders", "PIMC def. − TMECor", 1, False),
+            ("house_declarer", "TMECor − house decl.", -1, False),
+            ("house_defenders", "house def. − TMECor", 1, False)]
+    print("| tricks left | skat | utility | game | positions | " + " | ".join(g for _, g, _, _ in gaps) + " |")
     print("|" + " --- |" * (5 + len(gaps)))
     for key in sorted(groups):
         rs = groups[key]
         cells = []
-        for c, _, s in gaps:
-            vs = [s * (r[c] - r["tmecor"]) for r in rs if c in r]
+        for c, _, sgn, signed in gaps:
+            vs = [sgn * (r[c] - r["tmecor_value"]) for r in rs if r.get(c) is not None]
             if not vs:
                 cells.append("–")
                 continue
             m, ci = mean_ci(vs)
-            nz = sum(1 for v in vs if v > 1e-6) / len(vs)
+            nz = sum(1 for v in vs if (abs(v) if signed else v) > 1e-6) / len(vs)
             cells.append(f"{m:.3f} ± {ci:.3f} ({100 * nz:.0f}%)" if not math.isnan(ci) else f"{m:.3f}")
         print(f"| {key[0]} | {key[1]} | {key[2]} | {key[3]} | {len(rs)} | " + " | ".join(cells) + " |")
     print()
