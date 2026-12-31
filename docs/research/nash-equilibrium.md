@@ -6,7 +6,8 @@ at least its optimal value. The short answer: for the whole three-player game th
 two-team zero-sum game. The defenders' information structure decides how it is defined (with or
 without correlation between them), and it can be computed exactly only for the last two or three
 tricks. This report fixes the definitions, measures the size of the game, computes exact
-equilibria of about 750 small endgames cut from real games of the play league, and checks how
+equilibria of small endgames cut from real games of the play league (246 two-trick positions,
+each solved as three different games, and a sample of 63 three-trick positions), and checks how
 far the double-dummy value and the engines' play are from them. It ends with what a statement
 about "the value of Skat" could honestly look like, and what it would cost.
 
@@ -41,7 +42,7 @@ errors over positions, paired where a difference is shown).
   von Stengel & Koller 1997) also has a unique value, but is harder to compute.
 - **Size.** 2.75·10¹⁵ deals. For a fixed contract, the card play has about 10³⁰ histories and
   10³⁰ information sets (Monte Carlo estimate, section 3). The public auction alone has 1.2·10²¹
-  histories. This is 10¹⁶ times heads-up limit hold'em, the largest imperfect-information game
+  histories. This is 3·10¹⁵–2·10¹⁶ times heads-up limit hold'em, the largest imperfect-information game
   solved so far (3.2·10¹⁴ information sets; Bowling et al. 2015). An exact equilibrium of Skat
   card play is out of reach. So is a certified ε-equilibrium of the full game.
 - **Exact endgame equilibria** (new tool, `scripts/research/endgame.py`). The tool solves the
@@ -50,7 +51,7 @@ errors over positions, paired where a difference is shown).
   with an exact MILP team best response, and gives a certificate of optimality. Results on 246
   two-trick positions from play-league games of house agents, with the deal of the unseen cards
   uniform:
-  - The **relaxation is exact in 94–98%** of positions, and TMECor and TME coincide there.
+  - The **relaxation is exact in 97–98%** of positions, and TMECor and TME coincide there.
     Coordination before the deal is worth almost nothing to the defenders this late.
     Communication during play (pooling hands) would be worth 0.08–0.13 card points.
   - The **double-dummy value is no bound**, and it errs on the declarer's *pessimistic* side.
@@ -62,7 +63,8 @@ errors over positions, paired where a difference is shown).
     exactly optimal in 70% (suit) and 57% (grand) of positions.
   - **The house agent** (PIMC with 8 sampled worlds and inference) loses **0.9 card points as
     declarer and 0.8–1.0 as the defenders** against the worst case, up to 6.9 points in a single
-    position. Its losses come from sampling and its prior (section 4.5), not from what PIMC is.
+    position. Its losses come from sampling and its beliefs (section 4.5), not from what PIMC
+    is; part of them may be due to the set-up, whose fixed auction misleads its inference.
   - **Three tricks left** (skat public, a sample of 63 solved positions of ≤ 30,000 terminal
     histories; section 4.4): the same picture, with every error larger. The relaxation is still
     nearly exact (mean gap ≤ 0.003). The open-hand average underestimates the declarer in grand
@@ -157,9 +159,11 @@ Section 4.3 shows that in Skat endgames the second effect dominates.
 Correlation is not unrealistic. The defenders' "shared random seed" is just a convention fixed in
 advance ("lead the higher of two touching cards", "count signals"), and conventions are exactly
 what human partners agree on before a session. But in the leaderboard's matches, two copies of an
-engine defend together and get *different* seeds (`7 · dealSeed + seat`). So they can correlate
-through their code, but not through randomness. That is a TME constraint with identical
-strategies, between TME and TMECor.
+engine defend together with the seeds `7 · dealSeed + seat`. Each copy knows its seat, so it can
+recover `dealSeed` and its partner's seed: the copies share randomness and could correlate as in
+TMECor, through their code and a common random draw (the house agent does not try). If they do
+not, they play the same strategy without correlation, which restricts TME further: such a defence
+is worth at most `V_TME` to the team, so its value for the declarer is at least `V_TME`.
 
 ### 2.4 Definitions used in the rest of this report
 
@@ -190,8 +194,9 @@ zero-sum game) but it is a different object from D3:
 
 - It scores Seeger-Fabian points of all three seats, not the declarer's card points.
 - In half the seatings an engine defends next to its own copy, so conventions that only copies
-  share count as skill. That is the TME-with-identical-strategies team model, not TMECor
-  (cross-play, `skat-league crossplay`, measures this).
+  share count as skill. That is a team of identical strategies that can share randomness through
+  their seeds (2.3), not TMECor against arbitrary partners (cross-play, `skat-league crossplay`,
+  measures this).
 - The house agent is the reference. Δ against it measures improvement over a fixed opponent, not
   closeness to equilibrium: a strategy can beat the house by exploiting it while being
   exploitable itself.
@@ -239,11 +244,11 @@ information about the bidders' hands.
 | heads-up limit hold'em | 3.2·10¹⁴ | essentially solved (exploitability < 1 mbb/g; CFR+, ~900 core-years; Bowling et al. 2015) |
 | heads-up no-limit hold'em (20k stacks) | ~10¹⁶⁰ | superhuman via abstraction + subgame solving (Moravčík et al. 2017; Brown & Sandholm 2018); exploitability unknown |
 | six-player no-limit hold'em | — | superhuman (Pluribus; blueprint 8 days on 64 cores; Brown & Sandholm 2019), no equilibrium guarantee |
-| Bridge card play | 5.4·10²⁸ deals | engines: double-dummy + Monte Carlo (Ginsberg 2001), no equilibrium computation |
+| Bridge card play | not counted (5.4·10²⁸ deals) | engines: double-dummy + Monte Carlo (Ginsberg 2001), no equilibrium computation |
 | **Skat card play, one contract** | **~10³⁰** | engines: PIMC, inference, learned policies (Kupferschmid & Helmert 2006; Buro et al. 2009; Rebstock et al. 2019; Edelkamp 2019, 2020) |
 | **Skat endgames, k tricks left** | **10³–10⁵ (k = 2, 3)** | **solved exactly here** |
 
-Skat card play is ~10¹⁶ times larger than the largest game solved so far. That game's lossless
+Skat card play is 3·10¹⁵–2·10¹⁶ times larger (in information sets) than the largest game solved so far. That game's lossless
 reduction relied on suit isomorphisms. In Skat, only the three non-trump suits of a suit game, or
 the four of a grand, are interchangeable, which divides the size by at most 6 or 24. So:
 
@@ -306,14 +311,29 @@ declarer card points (or win probability):
 | TME ≤ | best uncorrelated defence found | alternating LPs, each defender's best mixed plan against the other's: an upper bound on TMECor and TME |
 | TMECor | exact | if relaxed = TME ≤, done; else column generation (master LP over joint pure plans, pricing by alternating best responses and an exact MILP team best response over the same product variables with binary marginals), until the lower and upper bound meet |
 | PIMC decl. / def. | idealized PIMC: every consistent deal, uniform weights, open-hand values, ties to the lowest card | its guarantee (MILP best response of the team) / the declarer's best response to it |
-| house decl. / def. | the leaderboard's house agent (`skat-house`, PIMC with 8 sampled worlds and inference), asked over the engine protocol at every information set of the endgame, with the real history of the game before it; 4 seeds, giving a behaviour strategy | as for PIMC |
+| house decl. / def. | the leaderboard's house agent (`skat-house`, PIMC with 8 sampled worlds and inference), asked over the engine protocol at every information set of the endgame, with the game's tricks before it and the auction it saw in the game (below); 4 seeds, giving a behaviour strategy | as for PIMC |
 
-Every TMECor value is certified: a lower bound (relaxation, MILP-checked declarer guarantees) and
-an upper bound (an explicit defence and the declarer's best response) that agree to 10⁻⁷. When
-column generation does not close the gap within the time limit (60–120 s), the position is
-reported as *bracketed*, and the midpoint enters the averages. The brackets are all narrower than
-0.02 card points. Moves with one legal card get no sequence of their own, which shrinks every
-program severalfold.
+A TMECor value is *exact* when a lower bound (relaxation, MILP-checked declarer guarantees) and
+an upper bound (an explicit defence and the declarer's best response) agree to a relative
+10⁻⁶·max(1, |v|) (column generation stops at 10⁻⁷·max(1, |v|)). When column generation does not
+close the gap within the time limit (120 s at two tricks, 60 s at three), the position is
+reported as *bracketed*, and the midpoint enters the averages; section 4.4 gives the widths. A
+strategy's guarantee (the "decl." columns) is a number only when the team's best-response MILP
+(time limit 120 s) is solved to optimality. Otherwise the tool records a bracket (the MILP's dual
+bound and the better of its best plan and the TMECor upper bound), the tables list such
+positions and leave them out of the means. In the data reported here every MILP was solved,
+so every guarantee is a certified number. Moves with one legal card get no sequence of their
+own, which shrinks every program severalfold.
+
+**The auction the house agent sees.** The play league holds no auction (`Skat/League/Setup.lean`):
+the harness picks the declarer and contract, and the agents are told that the declarer bid 18
+and the other two seats bid nothing. `skat-research games` records this auction with each game,
+and the tool passes it to the house agent, so it sees exactly what it saw when it played the game.
+That auction is not one a real deal would produce, though: in a real game a seat that bids
+nothing has a weak hand, here it is just not the seat the harness chose. The house agent's
+inference reads it: `worldWeight` (`Skat/Knowledge.lean`) halves the weight of a world in which
+a defender who bid nothing holds a hand that could bid 30 or more. So its beliefs are skewed by
+the set-up, in the games and in the endgames alike.
 
 Tests (`scripts/research/test_endgame.py`, in CI): rules (trick winner, legal cards, matadors and
 score), a forced last trick whose value is computed by hand (67 = 60 + 21/3), a single-deal game
@@ -334,30 +354,32 @@ strategy's guarantee, "def." the declarer's best-response payoff against the def
 
 | tricks left | skat | utility | game | positions | exact | E[DD] | omni | comm | TMECor | TME ≤ | PIMC decl. | PIMC def. | house decl. | house def. | house self-play |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2 | hidden | points | grand | 100 | 95 | 60.940 ± 3.677 | 60.900 ± 3.677 | 60.990 ± 3.676 | 61.117 ± 3.673 | 61.118 ± 3.673 | 61.077 ± 3.671 | 61.160 ± 3.676 | 60.188 ± 3.711 | 62.135 ± 3.708 | 61.170 ± 3.709 |
-| 2 | hidden | points | suit | 100 | 98 | 72.558 ± 3.151 | 72.498 ± 3.156 | 72.574 ± 3.154 | 72.651 ± 3.141 | 72.651 ± 3.141 | 72.597 ± 3.142 | 72.705 ± 3.137 | 71.775 ± 3.204 | 73.483 ± 3.112 | 72.847 ± 3.163 |
+| 2 | hidden | points | grand | 100 | 100 | 60.940 ± 3.677 | 60.900 ± 3.677 | 60.990 ± 3.676 | 61.117 ± 3.673 | 61.118 ± 3.673 | 61.077 ± 3.671 | 61.160 ± 3.676 | 60.188 ± 3.711 | 62.135 ± 3.708 | 61.170 ± 3.709 |
+| 2 | hidden | points | suit | 100 | 98 | 72.558 ± 3.151 | 72.498 ± 3.156 | 72.574 ± 3.154 | 72.650 ± 3.141 | 72.651 ± 3.141 | 72.597 ± 3.142 | 72.705 ± 3.137 | 71.740 ± 3.215 | 73.483 ± 3.112 | 72.847 ± 3.163 |
 | 2 | hidden | win | null | 46 | 46 | 0.792 ± 0.041 | 0.792 ± 0.041 | 0.793 ± 0.040 | 0.797 ± 0.039 | 0.797 ± 0.039 | 0.797 ± 0.039 | 0.797 ± 0.039 | 0.796 ± 0.039 | 0.808 ± 0.037 | 0.807 ± 0.037 |
 
 | tricks left | skat | utility | game | positions | E[DD] − TMECor | TMECor − comm | TMECor − relaxed | TME≤ − TMECor | TMECor − PIMC decl. | PIMC def. − TMECor | TMECor − house decl. | house def. − TMECor |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2 | hidden | points | grand | 100 | -0.177 ± 0.053 (76%) | 0.127 ± 0.036 (72%) | 0.000 ± 0.000 (6%) | 0.000 ± 0.001 (6%) | 0.041 ± 0.015 (43%) | 0.043 ± 0.012 (62%) | 0.929 ± 0.238 (83%) | 1.018 ± 0.176 (96%) |
-| 2 | hidden | points | suit | 100 | -0.093 ± 0.059 (44%) | 0.076 ± 0.032 (34%) | 0.000 ± 0.000 (2%) | 0.000 ± 0.000 (4%) | 0.054 ± 0.023 (30%) | 0.054 ± 0.030 (40%) | 0.876 ± 0.232 (67%) | 0.832 ± 0.157 (79%) |
+| 2 | hidden | points | grand | 100 | -0.177 ± 0.053 (76%) | 0.127 ± 0.036 (72%) | 0.000 ± 0.000 (3%) | 0.000 ± 0.001 (7%) | 0.041 ± 0.015 (43%) | 0.043 ± 0.012 (62%) | 0.929 ± 0.238 (83%) | 1.018 ± 0.176 (96%) |
+| 2 | hidden | points | suit | 100 | -0.093 ± 0.059 (44%) | 0.076 ± 0.032 (34%) | 0.000 ± 0.000 (2%) | 0.000 ± 0.000 (4%) | 0.053 ± 0.023 (30%) | 0.054 ± 0.030 (40%) | 0.910 ± 0.230 (68%) | 0.832 ± 0.157 (79%) |
 | 2 | hidden | win | null | 46 | -0.005 ± 0.003 (35%) | 0.004 ± 0.002 (35%) | -0.000 ± 0.000 (0%) | 0.000 ± 0.000 (0%) | -0.000 ± 0.000 (0%) | 0.000 ± 0.000 (0%) | 0.001 ± 0.001 (22%) | 0.011 ± 0.004 (54%) |
 
 | tricks left | skat | positions | worlds (median, max) | terminals (median, max) | declarer infosets (median) | defender infosets (median) | seconds (median, max) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2 | hidden | 246 | 270, 2520 | 1560, 12240 | 1608 | 2265 | 4.03, 421.27 |
+| 2 | hidden | 246 | 270, 2520 | 1560, 12240 | 1608 | 2265 | 1.72, 129.96 |
 
 The second table shows paired differences per position, signed so that the expected sign is
-positive, with the share of positions where the difference is nonzero. The third shows the sizes
+positive, with the share of positions where the difference is nonzero. No difference that should
+be nonnegative is below −10⁻⁶·max(1, |v|) in any position; "−0.000" is rounding of such
+numerical noise. The third shows the sizes
 of the games and the time per position (one core, everything included: the house agent's
 answers, all LPs and MILPs).
 
 How to read it (paired differences, card points; win probability for null):
 
-- **Coordination.** The correlation-plan relaxation equals TMECor in 98% (suit) and 94% (grand)
+- **Coordination.** The correlation-plan relaxation equals TMECor in 98% (suit) and 97% (grand)
   of positions, and then TME = TMECor. Where they differ, TMECor exceeds the relaxation by
-  < 0.01, and the TME bound exceeds TMECor in 4–6% of positions by < 0.01. With two tricks to
+  < 0.01, and the TME bound exceeds TMECor in 4–7% of positions by < 0.01. With two tricks to
   go, the defenders hardly need to correlate. Communication would help them more: TMECor − comm
   is 0.08 (suit) and 0.13 (grand) card points, nonzero in 34% and 72% of positions.
 - **Open hands.** E[DD] − TMECor is −0.09 ± 0.06 (suit) and −0.18 ± 0.05 (grand). The open-hand
@@ -372,11 +394,11 @@ How to read it (paired differences, card points; win probability for null):
   optimally as declarer in 70% (suit) and 57% (grand) of positions, and as the defenders in 60%
   and 38%. Strategy fusion and non-locality cost little two tricks from
   the end, which agrees with Long et al. (2010).
-- **House agent.** It loses 0.88 ± 0.23 (suit) and 0.93 ± 0.24 (grand) card points as declarer,
+- **House agent.** It loses 0.91 ± 0.23 (suit) and 0.93 ± 0.24 (grand) card points as declarer,
   and 0.83 ± 0.16 and 1.02 ± 0.18 as the defenders. Its worst single positions lose 5 and 7
   points. In null endgames it loses 0.001 (declarer) and 0.011 (defenders) in win probability.
   In self-play it scores 0.20 (suit) above TMECor: its defence is the weaker side. See 4.5 for
-  why it is so much worse than idealized PIMC.
+  why it is so much worse than idealized PIMC (including the set-up's fixed auction, 4.2).
 
 **Variants.** The same positions with the skat public (a different, smaller game, in which the
 defenders also know the skat), and with the win payoff instead of card points
@@ -386,7 +408,7 @@ defenders also know the skat), and with the win payoff instead of card points
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 2 | hidden | win | grand | 100 | 100 | 0.501 ± 0.071 | 0.500 ± 0.071 | 0.501 ± 0.071 | 0.502 ± 0.071 | 0.502 ± 0.071 | 0.502 ± 0.071 | 0.502 ± 0.071 | 0.502 ± 0.071 | 0.508 ± 0.071 | 0.507 ± 0.071 |
 | 2 | hidden | win | suit | 100 | 100 | 0.743 ± 0.066 | 0.741 ± 0.066 | 0.742 ± 0.066 | 0.743 ± 0.065 | 0.743 ± 0.065 | 0.742 ± 0.066 | 0.745 ± 0.065 | 0.742 ± 0.065 | 0.749 ± 0.065 | 0.747 ± 0.065 |
-| 2 | public | points | grand | 100 | 100 | 62.673 ± 3.459 | 62.637 ± 3.463 | 62.637 ± 3.463 | 62.741 ± 3.457 | 62.741 ± 3.457 | 62.729 ± 3.458 | 62.785 ± 3.462 | 61.757 ± 3.481 | 63.982 ± 3.534 | 62.935 ± 3.504 |
+| 2 | public | points | grand | 100 | 100 | 62.673 ± 3.459 | 62.637 ± 3.463 | 62.637 ± 3.463 | 62.741 ± 3.457 | 62.741 ± 3.457 | 62.729 ± 3.458 | 62.785 ± 3.462 | 61.722 ± 3.476 | 63.982 ± 3.534 | 62.935 ± 3.504 |
 | 2 | public | points | suit | 100 | 100 | 73.920 ± 3.378 | 73.861 ± 3.385 | 73.861 ± 3.385 | 73.879 ± 3.384 | 73.880 ± 3.383 | 73.866 ± 3.385 | 73.911 ± 3.381 | 73.036 ± 3.482 | 74.663 ± 3.298 | 74.144 ± 3.373 |
 | 2 | public | win | null | 46 | 46 | 0.764 ± 0.057 | 0.764 ± 0.057 | 0.764 ± 0.057 | 0.769 ± 0.056 | 0.769 ± 0.056 | 0.769 ± 0.056 | 0.769 ± 0.056 | 0.769 ± 0.056 | 0.784 ± 0.052 | 0.784 ± 0.052 |
 
@@ -394,14 +416,14 @@ defenders also know the skat), and with the win payoff instead of card points
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 2 | hidden | win | grand | 100 | -0.001 ± 0.001 (26%) | 0.001 ± 0.001 (18%) | -0.000 ± 0.000 (0%) | 0.000 ± 0.000 (0%) | 0.000 ± 0.000 (8%) | 0.000 ± 0.000 (9%) | 0.000 ± 0.000 (12%) | 0.006 ± 0.002 (56%) |
 | 2 | hidden | win | suit | 100 | 0.000 ± 0.001 (14%) | 0.001 ± 0.001 (8%) | -0.000 ± 0.000 (0%) | 0.000 ± 0.000 (0%) | 0.001 ± 0.001 (7%) | 0.002 ± 0.002 (10%) | 0.000 ± 0.000 (6%) | 0.006 ± 0.003 (28%) |
-| 2 | public | points | grand | 100 | -0.067 ± 0.057 (31%) | 0.104 ± 0.050 (24%) | -0.000 ± 0.000 (0%) | 0.000 ± 0.001 (1%) | 0.011 ± 0.013 (8%) | 0.044 ± 0.022 (21%) | 0.984 ± 0.307 (60%) | 1.242 ± 0.343 (80%) |
+| 2 | public | points | grand | 100 | -0.067 ± 0.057 (31%) | 0.104 ± 0.050 (24%) | -0.000 ± 0.000 (0%) | 0.000 ± 0.001 (1%) | 0.011 ± 0.013 (8%) | 0.044 ± 0.022 (21%) | 1.019 ± 0.294 (60%) | 1.242 ± 0.343 (80%) |
 | 2 | public | points | suit | 100 | 0.041 ± 0.040 (11%) | 0.018 ± 0.019 (8%) | -0.000 ± 0.000 (0%) | 0.001 ± 0.001 (2%) | 0.013 ± 0.011 (8%) | 0.031 ± 0.029 (9%) | 0.843 ± 0.299 (42%) | 0.783 ± 0.214 (53%) |
 | 2 | public | win | null | 46 | -0.005 ± 0.004 (13%) | 0.005 ± 0.004 (13%) | -0.000 ± 0.000 (0%) | 0.000 ± 0.000 (0%) | 0.000 ± 0.000 (0%) | 0.000 ± 0.000 (0%) | 0.000 ± 0.001 (7%) | 0.015 ± 0.010 (24%) |
 
 | tricks left | skat | positions | worlds (median, max) | terminals (median, max) | declarer infosets (median) | defender infosets (median) | seconds (median, max) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2 | hidden | 200 | 270, 2520 | 1536, 12240 | 1580 | 2370 | 7.26, 284.3 |
-| 2 | public | 246 | 12, 90 | 72, 720 | 74 | 195 | 0.61, 181.94 |
+| 2 | hidden | 200 | 270, 2520 | 1536, 12240 | 1580 | 2370 | 1.69, 9.96 |
+| 2 | public | 246 | 12, 90 | 72, 720 | 74 | 195 | 0.15, 4.02 |
 
 - With the skat **public**, the open-hand average *overestimates* the declarer in suit games
   (+0.04 ± 0.04, 11% of positions) and still underestimates it in grand games (−0.07 ± 0.06).
@@ -477,17 +499,23 @@ PIMC, though both are PIMC with the same open-hand solver. The differences:
    of each card's average value is noisy, and the agent picks the wrong card when two cards are
    close.
 2. **Its prior.** The house agent weighs worlds by its hand-written inference from the whole game
-   (`Skat/AI/Infer.lean`), not uniformly. In the endgame game D2, chance *is* uniform, so a prior
-   that differs from it costs points there. In the real game the house's prior might be closer to
-   the truth than the uniform one. This is the non-locality of 4.1: the true value of an endgame
-   depends on the beliefs that earlier play justifies, and **D2 with a uniform prior is a model,
-   not the subgame of an equilibrium of the whole game**.
+   (`worldWeight` in `Skat/Knowledge.lean`: the declarer's game choice, its discards, and the
+   auction), not uniformly. In the endgame game D2, chance *is* uniform, so a prior that differs
+   from it costs points there. In a real game the house's prior might be closer to the truth than
+   the uniform one. This is the non-locality of 4.1: the true value of an endgame depends on the
+   beliefs that earlier play justifies, and **D2 with a uniform prior is a model, not the subgame
+   of an equilibrium of the whole game**. Part of the house's prior is wrong even for the games it
+   played: the play league's fixed auction (4.2) tells it that both defenders bid nothing, and it
+   reads that as evidence against strong defender hands, which the harness never selected
+   against. How much of the loss each part of the prior causes, and how much the sampling, was
+   not measured.
 3. Ties between cards of equal open-hand value are broken by the solver's move order.
 
-A fair reading: in endgames the house agent is ~1 card point per side from equilibrium play
-(against worst-case opponents in the uniform model). A better sampler (more worlds late in the
-game, where they are cheap) would remove most of it, because exhaustive PIMC is ~0.05 points
-from equilibrium. Neither number says how far the house is from equilibrium *earlier* in the
+A fair reading: in endgames of the play league's set-up the house agent is ~1 card point per
+side from equilibrium play (against worst-case opponents in the uniform model). Exhaustive PIMC
+with uniform weights is ~0.05 points from equilibrium, so sampling all worlds without the
+inference would remove most of it in this model; whether that helps in real games, where the
+auction is real and the inference has something to go on, is a separate question. Neither number says how far the house is from equilibrium *earlier* in the
 game, where PIMC's problems grow (Long et al. 2010; Furtak & Buro 2013).
 
 ## 5. What is achievable for the whole game
@@ -503,7 +531,7 @@ sets. The routes that scale:
   of possible hands per defender. But prescriptions are exponential in the number of hands, and
   even at two tricks a defender has up to C(8, 2) = 28 possible hands. These representations are
   exact but only for small games. The correlation-plan relaxation used here is exact in
-  94–98% of two-trick endgames, so a relaxation-based method is a cheap approximation that comes
+  97–98% of two-trick endgames, so a relaxation-based method is a cheap approximation that comes
   with a per-instance certificate.
 - *CFR with abstraction.* Run CFR+ / discounted CFR (Zinkevich et al. 2007; Tammelin 2014; Brown
   & Sandholm 2019b) on an abstraction of the card play: bucket the hands by features such as
@@ -552,6 +580,13 @@ needs.
   deals. The subgame of a real equilibrium has a prior shaped by the auction and the earlier play
   (non-locality, 4.1). The values here are the values of these endgame games, not of the real
   subgames, and the house agent's prior is "wrong" in them by construction.
+- **No auction.** The games come from the play league's set-up: the harness picks the declarer
+  and the contract, and every agent is told that the declarer bid 18 and the defenders bid
+  nothing (4.2). The house agent saw that auction when it played the games and sees it again in
+  the endgames, and its inference reads it as if the defenders had passed with weak hands. Its
+  measured losses therefore mix sampling error, a prior that differs from the uniform one, and
+  inference from an auction that never took place; they are not a measurement of the house
+  agent in games with a real auction.
 - **Public skat at three tricks** makes a smaller game, in which the defenders know the skat. Only
   positions with ≤ 30,000 terminal histories were solved (a bias towards simpler positions; the
   skipped ones are counted in 4.4).
@@ -572,7 +607,7 @@ needs.
 
 | # | step | value | cost |
 | --- | --- | --- | --- |
-| 1 | Give the house agent more sampled worlds late in the game (all consistent worlds when there are few, e.g. ≤ 200) | removes most of its ~1-point endgame loss (4.5) and is a small change to `Skat/AI/Pimc.lean` | a day; measure with this tool and a duplicate match |
+| 1 | Give the house agent more sampled worlds late in the game (all consistent worlds when there are few, e.g. ≤ 200) | may remove much of its ~1-point endgame loss (exhaustive PIMC with uniform weights loses ~0.05; how much of the loss is the sampling and how much the prior was not measured, 4.5) and is a small change to `Skat/AI/Pimc.lean` | a day; measure with this tool and a duplicate match |
 | 2 | Run the tool with the `score` payoff and with priors from the house's inference instead of uniform | tells whether the endgame findings survive the real scoring and realistic beliefs | hours of compute; small code change (weights per world are supported by `Game`) |
 | 3 | The three-trick positions beyond 30,000 terminals, and four tricks left: replace the exact LPs by CFR+ on the coordinator / relaxed team game, with exploitability from the MILP best response | first measurements where PIMC's errors are larger | a week; 10⁶–10⁷ terminal histories per position |
 | 4 | Subgame re-solving in an engine: solve the last 2–3 tricks exactly at play time, with the beliefs of the engine's inference | a provably better endgame player; a leaderboard entry | 1–2 weeks; ~1 s per decision at two tricks with this Python tool, faster in Lean |
