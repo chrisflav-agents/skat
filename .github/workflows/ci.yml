@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
 
       # `lake build` (all executables) and `lake test` (skat-test)
-      - uses: leanprover/lean-action@24581d74d674803a25a81b10b059c5c0cdd344c6 # v1.6.2
+      - uses: ./.github/actions/lean-restore-only
         with:
           test: true
 
@@ -198,7 +198,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: leanprover/lean-action@24581d74d674803a25a81b10b059c5c0cdd344c6 # v1.6.2
+      - uses: ./.github/actions/lean-restore-only
         with:
           build-args: skat-league skat-site
           test: false

@@ -45,7 +45,7 @@ jobs:
           git fetch -q --depth 1 origin "$BASE_SHA"
           git show "$BASE_SHA:submissions.toml" > "$RUNNER_TEMP/base.toml" || : > "$RUNNER_TEMP/base.toml"
 
-      - uses: leanprover/lean-action@24581d74d674803a25a81b10b059c5c0cdd344c6 # v1.6.2
+      - uses: ./.github/actions/lean-restore-only
         with:
           build-args: skat-league
           test: false

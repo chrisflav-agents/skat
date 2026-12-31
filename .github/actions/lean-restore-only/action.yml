@@ -1,0 +1,29 @@
+name: Lean build, restore-only cache
+description: |
+  leanprover/lean-action that restores the shared build cache but never saves
+  it. For jobs that run submission code: only jobs that run none (plan, site)
+  save entries. The restore uses the keys of lean-action's own cache, so it
+  finds what those jobs saved.
+inputs:
+  build-args:
+    description: Arguments of `lake build`
+    required: false
+    default: ""
+  test:
+    description: Run `lake test`
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: .lake
+        key: lake-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.sha }}
+        restore-keys: lake-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lake-manifest.json') }}
+
+    - uses: leanprover/lean-action@24581d74d674803a25a81b10b059c5c0cdd344c6 # v1.6.2
+      with:
+        build-args: ${{ inputs.build-args }}
+        test: ${{ inputs.test }}
+        use-github-cache: false
