@@ -323,7 +323,30 @@ tournament seed 1 (`skat-research games --deals 100`), cut after 8 tricks, excep
 declarer had already lost. Null games are scored with `win`. Data:
 `docs/research/data/k2-hidden.jsonl`.
 
-<!-- K2_HIDDEN -->
+Values (mean over positions, with the 95% interval of the mean). "decl." is the declarer
+strategy's guarantee, "def." the declarer's best-response payoff against the defence, and
+"house self-play" is three house agents against each other:
+
+| tricks left | skat | utility | game | positions | exact | E[DD] | omni | comm | TMECor | TME ≤ | PIMC decl. | PIMC def. | house decl. | house def. | house self-play |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2 | hidden | points | grand | 100 | 95 | 60.940 ± 3.677 | 60.900 ± 3.677 | 60.990 ± 3.676 | 61.117 ± 3.673 | 61.118 ± 3.673 | 61.077 ± 3.671 | 61.160 ± 3.676 | 60.188 ± 3.711 | 62.135 ± 3.708 | 61.170 ± 3.709 |
+| 2 | hidden | points | suit | 100 | 98 | 72.558 ± 3.151 | 72.498 ± 3.156 | 72.574 ± 3.154 | 72.651 ± 3.141 | 72.651 ± 3.141 | 72.597 ± 3.142 | 72.705 ± 3.137 | 71.775 ± 3.204 | 73.483 ± 3.112 | 72.847 ± 3.163 |
+| 2 | hidden | win | null | 46 | 46 | 0.792 ± 0.041 | 0.792 ± 0.041 | 0.793 ± 0.040 | 0.797 ± 0.039 | 0.797 ± 0.039 | 0.797 ± 0.039 | 0.797 ± 0.039 | 0.796 ± 0.039 | 0.808 ± 0.037 | 0.807 ± 0.037 |
+
+| tricks left | skat | utility | game | positions | E[DD] − TMECor | TMECor − comm | TMECor − relaxed | TME≤ − TMECor | TMECor − PIMC decl. | PIMC def. − TMECor | TMECor − house decl. | house def. − TMECor |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2 | hidden | points | grand | 100 | -0.177 ± 0.053 (76%) | 0.127 ± 0.036 (72%) | 0.000 ± 0.000 (6%) | 0.000 ± 0.001 (6%) | 0.041 ± 0.015 (43%) | 0.043 ± 0.012 (62%) | 0.929 ± 0.238 (83%) | 1.018 ± 0.176 (96%) |
+| 2 | hidden | points | suit | 100 | -0.093 ± 0.059 (44%) | 0.076 ± 0.032 (34%) | 0.000 ± 0.000 (2%) | 0.000 ± 0.000 (4%) | 0.054 ± 0.023 (30%) | 0.054 ± 0.030 (40%) | 0.876 ± 0.232 (67%) | 0.832 ± 0.157 (79%) |
+| 2 | hidden | win | null | 46 | -0.005 ± 0.003 (35%) | 0.004 ± 0.002 (35%) | -0.000 ± 0.000 (0%) | 0.000 ± 0.000 (0%) | -0.000 ± 0.000 (0%) | 0.000 ± 0.000 (0%) | 0.001 ± 0.001 (22%) | 0.011 ± 0.004 (54%) |
+
+| tricks left | skat | positions | worlds (median, max) | terminals (median, max) | declarer infosets (median) | defender infosets (median) | seconds (median, max) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2 | hidden | 246 | 270, 2520 | 1560, 12240 | 1608 | 2265 | 4.03, 421.27 |
+
+The second table shows paired differences per position, signed so that the expected sign is
+positive, with the share of positions where the difference is nonzero. The third shows the sizes
+of the games and the time per position (one core, everything included: the house agent's
+answers, all LPs and MILPs).
 
 How to read it (paired differences, card points; win probability for null):
 
@@ -349,6 +372,40 @@ How to read it (paired differences, card points; win probability for null):
   points. In null endgames it loses 0.001 (declarer) and 0.011 (defenders) in win probability.
   In self-play it scores 0.20 (suit) above TMECor: its defence is the weaker side. See 4.5 for
   why it is so much worse than idealized PIMC.
+
+**Variants.** The same positions with the skat public (a different, smaller game, in which the
+defenders also know the skat), and with the win payoff instead of card points
+(`docs/research/data/k2-public.jsonl`, `k2-hidden-win.jsonl`):
+
+| tricks left | skat | utility | game | positions | exact | E[DD] | omni | comm | TMECor | TME ≤ | PIMC decl. | PIMC def. | house decl. | house def. | house self-play |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2 | hidden | win | grand | 100 | 100 | 0.501 ± 0.071 | 0.500 ± 0.071 | 0.501 ± 0.071 | 0.502 ± 0.071 | 0.502 ± 0.071 | 0.502 ± 0.071 | 0.502 ± 0.071 | 0.502 ± 0.071 | 0.508 ± 0.071 | 0.507 ± 0.071 |
+| 2 | hidden | win | suit | 100 | 100 | 0.743 ± 0.066 | 0.741 ± 0.066 | 0.742 ± 0.066 | 0.743 ± 0.065 | 0.743 ± 0.065 | 0.742 ± 0.066 | 0.745 ± 0.065 | 0.742 ± 0.065 | 0.749 ± 0.065 | 0.747 ± 0.065 |
+| 2 | public | points | grand | 100 | 100 | 62.673 ± 3.459 | 62.637 ± 3.463 | 62.637 ± 3.463 | 62.741 ± 3.457 | 62.741 ± 3.457 | 62.729 ± 3.458 | 62.785 ± 3.462 | 61.757 ± 3.481 | 63.982 ± 3.534 | 62.935 ± 3.504 |
+| 2 | public | points | suit | 100 | 100 | 73.920 ± 3.378 | 73.861 ± 3.385 | 73.861 ± 3.385 | 73.879 ± 3.384 | 73.880 ± 3.383 | 73.866 ± 3.385 | 73.911 ± 3.381 | 73.036 ± 3.482 | 74.663 ± 3.298 | 74.144 ± 3.373 |
+| 2 | public | win | null | 46 | 46 | 0.764 ± 0.057 | 0.764 ± 0.057 | 0.764 ± 0.057 | 0.769 ± 0.056 | 0.769 ± 0.056 | 0.769 ± 0.056 | 0.769 ± 0.056 | 0.769 ± 0.056 | 0.784 ± 0.052 | 0.784 ± 0.052 |
+
+| tricks left | skat | utility | game | positions | E[DD] − TMECor | TMECor − comm | TMECor − relaxed | TME≤ − TMECor | TMECor − PIMC decl. | PIMC def. − TMECor | TMECor − house decl. | house def. − TMECor |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2 | hidden | win | grand | 100 | -0.001 ± 0.001 (26%) | 0.001 ± 0.001 (18%) | -0.000 ± 0.000 (0%) | 0.000 ± 0.000 (0%) | 0.000 ± 0.000 (8%) | 0.000 ± 0.000 (9%) | 0.000 ± 0.000 (12%) | 0.006 ± 0.002 (56%) |
+| 2 | hidden | win | suit | 100 | 0.000 ± 0.001 (14%) | 0.001 ± 0.001 (8%) | -0.000 ± 0.000 (0%) | 0.000 ± 0.000 (0%) | 0.001 ± 0.001 (7%) | 0.002 ± 0.002 (10%) | 0.000 ± 0.000 (6%) | 0.006 ± 0.003 (28%) |
+| 2 | public | points | grand | 100 | -0.067 ± 0.057 (31%) | 0.104 ± 0.050 (24%) | -0.000 ± 0.000 (0%) | 0.000 ± 0.001 (1%) | 0.011 ± 0.013 (8%) | 0.044 ± 0.022 (21%) | 0.984 ± 0.307 (60%) | 1.242 ± 0.343 (80%) |
+| 2 | public | points | suit | 100 | 0.041 ± 0.040 (11%) | 0.018 ± 0.019 (8%) | -0.000 ± 0.000 (0%) | 0.001 ± 0.001 (2%) | 0.013 ± 0.011 (8%) | 0.031 ± 0.029 (9%) | 0.843 ± 0.299 (42%) | 0.783 ± 0.214 (53%) |
+| 2 | public | win | null | 46 | -0.005 ± 0.004 (13%) | 0.005 ± 0.004 (13%) | -0.000 ± 0.000 (0%) | 0.000 ± 0.000 (0%) | 0.000 ± 0.000 (0%) | 0.000 ± 0.000 (0%) | 0.000 ± 0.001 (7%) | 0.015 ± 0.010 (24%) |
+
+| tricks left | skat | positions | worlds (median, max) | terminals (median, max) | declarer infosets (median) | defender infosets (median) | seconds (median, max) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2 | hidden | 200 | 270, 2520 | 1536, 12240 | 1580 | 2370 | 7.26, 284.3 |
+| 2 | public | 246 | 12, 90 | 72, 720 | 74 | 195 | 0.61, 181.94 |
+
+- With the skat **public**, the open-hand average *overestimates* the declarer in suit games
+  (+0.04 ± 0.04, 11% of positions) and still underestimates it in grand games (−0.07 ± 0.06).
+  Without the skat as hidden information the defenders know almost as much as the declarer,
+  and strategy fusion on the declarer's side takes over. This confirms the explanation in 4.3.
+  Communicating defenders here know every card (comm = omni).
+- With the **win** payoff, almost every two-trick endgame is decided: all differences are below
+  0.01 in win probability. Only the house agent's defence stands out (0.006 ± 0.002, in 28–56% of
+  positions).
 
 ### 4.4 Results: three tricks left, the skat public
 
