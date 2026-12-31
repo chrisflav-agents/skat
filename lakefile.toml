@@ -43,3 +43,7 @@ root = "ReferenceSolver"
 name = "skat-house"
 srcDir = "examples/house"
 root = "House"
+
+[[lean_exe]]
+name = "skat-research"
+root = "Research"
