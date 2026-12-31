@@ -364,7 +364,7 @@ which the site draws as a line in the complexity chart of each league.
    and the best rule set of the budget below.
 3. **Search.** From the seed that scores best, a local search: every generation (24 by
    default) a few mutants (4) within the budget, each scored by its duplicate match against
-   the house agent on the training deals (24 per game type in the play league, 192 in the
+   the house agent on the training deals (24 per game type in the play league, 128 in the
    others: with 48 the training and fresh scores differed by up to 14 points per seat-game,
    many times the standard error of the fresh ones, and the search overfitted them); the best replaces the current rule set if it is better by more than one standard
    error of their paired difference (deal by deal: only the deals where the two decide

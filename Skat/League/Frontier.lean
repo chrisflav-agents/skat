@@ -58,7 +58,7 @@ structure Settings where
   games : Array String := #["suit", "grand", "null"]
   budgets : Array (String × Array Nat) := defaultBudgets
   /-- Training deals per league: per game pattern in the play league, in total in the others. -/
-  deals : Array (String × Nat) := #[("play", 24), ("bidding", 192), ("full", 192)]
+  deals : Array (String × Nat) := #[("play", 24), ("bidding", 128), ("full", 128)]
   /-- Fresh deals of the final evaluation, as `deals`. -/
   freshDeals : Array (String × Nat) := #[("play", 32), ("bidding", 96), ("full", 96)]
   /-- Teacher deals: of the card play per game pattern (`play`), of the bidding in total (`bidding`). -/
