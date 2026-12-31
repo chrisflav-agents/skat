@@ -2421,6 +2421,12 @@ def testFrontier : TestM Unit := do
   let pts := League.Site.searchedOf synth "play"
   check "frontier: dominated points are marked, repeats are one point"
     (pts.map (·.dominated) == #[false, false, true] && pts.map (·.budget) == #["8", "16", "32"]) s!"{pts.map (·.dominated)} {pts.map (·.budget)}"
+  let chart := League.Site.complexityChart "play" (Lean.Json.mkObj []) League.Site.ratingAxis pts
+  check "frontier: a dominated point is drawn grey, with a tooltip" (has chart "searched-mark dominated" && has chart "(dominated)")
+  check "frontier: the line does not pass through the dominated point" (
+    match (chart.splitOn "<polyline class=\"searched\" points=\"")[1]? with
+    | some r => ((r.splitOn "\"")[0]!.splitOn " ").length == 2
+    | none => false)
   -- a tiny search: deterministic, its rule sets parse with the bits it reports
   let marks := classics.filter (·.1 == "rules-minimal")
   let files ← IO.mkRef (#[] : Array (String × String))
