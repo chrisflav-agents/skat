@@ -960,7 +960,7 @@ def cmd_solve(a):
         with open(a.out) as f:
             for line in f:
                 r = json.loads(line)
-                done.add((r["position"], r["utility"], r["skat"]))
+                done.add((r["position"], r["utility"], r["skat"]))  # also the skipped ones
     recs = []
     for fn in a.records:
         with open(fn) as f:
@@ -985,6 +985,15 @@ def cmd_solve(a):
         if a.limit is not None and count >= a.limit:
             break
         count += 1
+        if a.max_terminals is not None:
+            g = Game(pos, worlds_of(pos, a.skat_public, a.max_worlds), a.utility, a.skat_public)
+            if len(g.term["w"]) > a.max_terminals:
+                out.write(json.dumps({"position": pos.label, "game": pos.game, "left": pos.left,
+                                      "utility": g.utility, "skat": "public" if a.skat_public else "hidden",
+                                      "skipped": len(g.term["w"])}) + "\n")
+                out.flush()
+                continue
+            del g
         r = analyse(pos, a.utility, a.skat_public, a.max_worlds, house, seeds, time_limit=a.time_limit)
         out.write(json.dumps(r) + "\n")
         out.flush()
@@ -1014,6 +1023,10 @@ def cmd_table(a):
     for fn in a.results:
         with open(fn) as f:
             rows += [json.loads(l) for l in f if l.strip()]
+    skipped = [r for r in rows if "skipped" in r]
+    rows = [r for r in rows if "skipped" not in r]
+    if skipped:
+        print(f"skipped (more terminals than the limit): {len(skipped)} positions\n")
     for r in rows:
         r["tmecor_value"] = tmecor_of(r)
     groups = {}
@@ -1092,6 +1105,8 @@ def main(argv=None):
     s.add_argument("--shard", default="0/1", help="K/N: records with index = K mod N")
     s.add_argument("--limit", type=int, default=None, help="at most this many positions")
     s.add_argument("--time-limit", type=float, default=120, help="seconds of column generation per position")
+    s.add_argument("--max-terminals", type=int, default=None,
+                   help="skip larger positions (recorded with their size as skipped)")
     s.add_argument("--out", default=None, help="append results here (positions already in it are skipped)")
     s.set_defaults(fn=cmd_solve)
     t = sub.add_parser("table", help="markdown tables of results")

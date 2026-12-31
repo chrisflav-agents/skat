@@ -30,6 +30,20 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install jsonschema==4.26.0
 
+      # The endgame-equilibrium tool of docs/research/nash-equilibrium.md: its tests
+      # (known values, brute force over joint plans) and one endgame of a real game,
+      # with the house agent driven over the protocol.
+      - name: Research tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/research"
+          "$RUNNER_TEMP/research/bin/pip" install numpy==2.4.6 scipy==1.17.1
+          "$RUNNER_TEMP/research/bin/python" -I scripts/research/test_endgame.py
+          .lake/build/bin/skat-research games --deals 2 --games suit > "$RUNNER_TEMP/games.jsonl"
+          "$RUNNER_TEMP/research/bin/python" -I scripts/research/endgame.py solve "$RUNNER_TEMP/games.jsonl" \
+            --left 2 --limit 1 --house .lake/build/bin/skat-house --out "$RUNNER_TEMP/endgame.jsonl"
+          "$RUNNER_TEMP/research/bin/python" -I scripts/research/endgame.py table "$RUNNER_TEMP/endgame.jsonl" >> "$GITHUB_STEP_SUMMARY"
+          python3 -I scripts/research/sizes.py --samples 20 > /dev/null
+
       # Every example submission passes the conformance suite, and every
       # message exchanged on the way matches the JSON Schema.
       - name: Conformance of the example submissions
